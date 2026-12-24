@@ -1,0 +1,835 @@
+namespace ukusarmorhud
+
+// Pure, zero-allocation layout, filtering, durability, warning, slot-chrome
+// planning, overlay-push, and break-sound logic matching upstream `ArmorHudMod`,
+// `ArmorHudRenderer`, `MixinBossHealthOverlay`, `MixinHud`, and `MixinSubtitleOverlay`.
+
+/// Sentinel `meta_id` indicating an item stack with no patched data components.
+pub const META_ID_EMPTY: u32 = 0u32
+
+/// Sentinel `meta_id` indicating an invalid or un-internable component patch.
+pub const META_ID_INVALID: u32 = 0xFFFF_FFFFu32
+
+/// Packs a mirrored `(item_hash, meta_id)` pair into an `ItemView.key` accepted by `marrow.Ui.item`.
+///
+/// Returns raw `item_hash` for plain stacks (`meta_id == 0` or `META_ID_INVALID`), and a folded
+/// `resource.ResourceKey` (`Item | canonical_fold_id28(item_hash) | meta_id`) for stateful stacks so
+/// `RenderpearlItemIconBaker` bakes dyed leather, armor trims, broken elytra, and enchantments.
+@budget(max_heap_allocs: 0)
+pub fn pack_item_icon_key(item_hash: u64, meta_id: u32) -> u64 {
+    if item_hash == 0u64 {
+        return 0u64
+    }
+    if meta_id == META_ID_EMPTY || meta_id == META_ID_INVALID {
+        return item_hash
+    }
+    let id28: u32 = content.canonical_fold_id28(item_hash)
+    resource.key_new(resource.ResourceKind.Item, id28, meta_id).bits
+}
+
+/// Snapshot of one equipped item slot (armor, main hand, or offhand).
+@derive(Copy, Eq)
+pub struct EquippedItem {
+    /// Full 64-bit `xxh64("ns:path")` item identifier from `StackHandle.key.bits`.
+    pub item_hash: u64
+    /// Interned 32-bit component-patch `meta_id` from `StackHandle.aux_val` (`0` when plain).
+    pub meta_id: u32
+    /// Display stack count (`0` when empty).
+    pub count: u32
+    /// Current damage value (clamped to `0..=max_damage`).
+    pub damage: u32
+    /// Maximum damage value (`0` when the item has no durability).
+    pub max_damage: u32
+    /// `true` when `DataComponents.UNBREAKABLE` is present.
+    pub unbreakable: bool
+    /// `true` when the stack carries enchantments (`enchant_count > 0`).
+    pub glint: bool
+    /// `true` when the slot is empty.
+    pub empty: bool
+}
+
+/// Returns an empty `EquippedItem`.
+@budget(max_heap_allocs: 0)
+pub fn EquippedItem.empty() -> EquippedItem {
+    EquippedItem {
+        item_hash: 0u64
+        meta_id: META_ID_EMPTY
+        count: 0u32
+        damage: 0u32
+        max_damage: 0u32
+        unbreakable: false
+        glint: false
+        empty: true
+    }
+}
+
+/// Builds an `EquippedItem` from a mirrored `StackHandle` (`key.bits = item_hash`,
+/// `aux_val = meta_id`) and optional `ItemDetails`.
+@budget(max_heap_allocs: 0)
+pub fn EquippedItem.from_sdk(sh: marrow.StackHandle, det: Option<marrow.ItemDetails>) -> EquippedItem {
+    if marrow.stack_handle_is_empty(sh) {
+        return EquippedItem.empty()
+    }
+    let cnt: u32 = if sh.amount > 0xFFFF_FFFFi64 {
+        0xFFFF_FFFFu32
+    } else if sh.amount <= 0i64 {
+        0u32
+    } else {
+        sh.amount.to_u32()
+    }
+    let meta: u32 = (sh.aux_val & 0xFFFF_FFFFu64).to_u32()
+    let (max_d, dmg, unbrk, glint): (u32, u32, bool, bool) = match det {
+        .Some(d) => {
+            let md: u32 = d.max_damage
+            let clamped_d: u32 = if md == 0u32 { 0u32 } else if d.damage > md { md } else { d.damage }
+            let ub: bool = (d.flags & marrow.ITEM_FLAG_UNBREAKABLE) != 0u32
+            (md, clamped_d, ub, d.enchant_count > 0u32)
+        },
+        .None => (0u32, 0u32, false, false),
+    }
+    EquippedItem {
+        item_hash: sh.key.bits
+        meta_id: meta
+        count: cnt
+        damage: dmg
+        max_damage: max_d
+        unbreakable: unbrk
+        glint: glint
+        empty: false
+    }
+}
+
+/// Returns `true` when `item` is non-empty, has `max_damage > 0`, and is not `UNBREAKABLE`,
+/// matching `ItemStack.isDamageableItem()`.
+@budget(max_heap_allocs: 0)
+pub fn EquippedItem.is_damageable(item: EquippedItem) -> bool {
+    !item.empty && item.max_damage > 0u32 && !item.unbreakable
+}
+
+/// Returns `max_damage - damage` (clamped at `0`).
+@budget(max_heap_allocs: 0)
+pub fn EquippedItem.remaining_durability(item: EquippedItem) -> u32 {
+    if item.empty || item.damage >= item.max_damage {
+        0u32
+    } else {
+        item.max_damage - item.damage
+    }
+}
+
+/// Returns `true` when `a` and `b` represent the same base item type (ignoring `meta_id`),
+/// matching `ItemStack.is(other.getItem())` (both empty returns `true`, matching `Items.AIR`).
+@budget(max_heap_allocs: 0)
+pub fn EquippedItem.same_item_type(a: EquippedItem, b: EquippedItem) -> bool {
+    if a.empty && b.empty {
+        true
+    } else if a.empty || b.empty {
+        false
+    } else {
+        a.item_hash == b.item_hash
+    }
+}
+
+/// Converts `item` to a `marrow.ItemView` for `marrow.Ui.item`, packing `(item_hash, meta_id)`
+/// via `pack_item_icon_key` and hiding the durability bar when undamaged or unbreakable.
+@budget(max_heap_allocs: 0)
+pub fn EquippedItem.to_item_view(item: EquippedItem) -> marrow.ItemView {
+    if item.empty {
+        return marrow.item_view_empty()
+    }
+    let show_bar: bool = item.is_damageable() && item.damage > 0u32
+    marrow.ItemView {
+        id: ""
+        nbt_hash: 0u64
+        count: item.count
+        max_damage: if show_bar { item.max_damage } else { 0u32 }
+        damage: if show_bar { item.damage } else { 0u32 }
+        cooldown01: 0.0f32
+        glint: item.glint
+        is_fluid: false
+        key: pack_item_icon_key(item.item_hash, item.meta_id)
+        count_i64: 0i64
+    }
+}
+
+/// Snapshot of the player's 4 armor slots (`HEAD, CHEST, LEGS, FEET`), main hand, and offhand.
+@derive(Copy, Eq)
+pub struct PlayerEquipment {
+    /// Armor slots in `InventoryMenu.SLOT_IDS` order: `[HEAD, CHEST, LEGS, FEET]`.
+    pub armor: [EquippedItem; 4]
+    /// Currently selected hotbar slot item.
+    pub main_hand: EquippedItem
+    /// Offhand slot item (`Inventory` slot `40`).
+    pub off_hand: EquippedItem
+    /// Clamped selected hotbar slot index (`0..=8`).
+    pub selected_slot: u32
+}
+
+/// Returns an all-empty `PlayerEquipment` snapshot.
+@budget(max_heap_allocs: 0)
+pub fn PlayerEquipment.empty() -> PlayerEquipment {
+    let e: EquippedItem = EquippedItem.empty()
+    PlayerEquipment {
+        armor: [e, e, e, e]
+        main_hand: e
+        off_hand: e
+        selected_slot: 0u32
+    }
+}
+
+/// Returns the `ALL_SLOTS[idx]` item (`0..=3` armor, `4` main hand, `5` offhand).
+@budget(max_heap_allocs: 0)
+pub fn PlayerEquipment.slot_at(eq: PlayerEquipment, idx: u64) -> EquippedItem {
+    if idx < 4u64 {
+        eq.armor[idx]
+    } else if idx == ALL_SLOT_MAINHAND {
+        eq.main_hand
+    } else {
+        eq.off_hand
+    }
+}
+
+/// Reads the player's 4 armor slots, selected main-hand slot, and offhand slot via `marrow.WorldRead`.
+pub fn read_player_equipment(player_id: u32) -> PlayerEquipment needs { marrow.WorldRead } {
+    let e: EquippedItem = EquippedItem.empty()
+    let armor: [EquippedItem; 4] = [e, e, e, e]
+    let i: u64 = 0u64
+    while i < ARMOR_SLOT_COUNT {
+        let slot: u16 = armor_inv_slot(i)
+        let sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(player_id, slot)
+        let det: Option<marrow.ItemDetails> = if marrow.stack_handle_is_empty(sh) {
+            .None
+        } else {
+            marrow.WorldRead.player_item_details(player_id, slot)
+        }
+        armor[i] = EquippedItem.from_sdk(sh, det)
+        i += 1u64
+    }
+    let raw_sel: u32 = marrow.WorldRead.player_selected_slot(player_id.to_u64())
+    let sel: u32 = if raw_sel > marrow.PLAYER_MAX_HOTBAR_SLOT { 0u32 } else { raw_sel }
+    let mh_slot: u16 = sel.to_u16()
+    let mh_sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(player_id, mh_slot)
+    let mh_det: Option<marrow.ItemDetails> = if marrow.stack_handle_is_empty(mh_sh) {
+        .None
+    } else {
+        marrow.WorldRead.player_item_details(player_id, mh_slot)
+    }
+    let oh_sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(player_id, INV_SLOT_OFFHAND)
+    let oh_det: Option<marrow.ItemDetails> = if marrow.stack_handle_is_empty(oh_sh) {
+        .None
+    } else {
+        marrow.WorldRead.player_item_details(player_id, INV_SLOT_OFFHAND)
+    }
+    PlayerEquipment {
+        armor: armor
+        main_hand: EquippedItem.from_sdk(mh_sh, mh_det)
+        off_hand: EquippedItem.from_sdk(oh_sh, oh_det)
+        selected_slot: sel
+    }
+}
+
+/// Per-frame client HUD environment inputs used by layout and rendering.
+@derive(Copy, Eq)
+pub struct HudEnv {
+    /// Scaled logical GUI width (`Window.getGuiScaledWidth()`).
+    pub gui_w: i32
+    /// Scaled logical GUI height (`Window.getGuiScaledHeight()`).
+    pub gui_h: i32
+    /// Font line height in logical GUI pixels (`9` for vanilla `Font`).
+    pub line_height: i32
+    /// Player dominant arm (`HumanoidArm.Right` default pending `GAP-UAH-04`).
+    pub main_arm: HumanoidArm
+    /// `Options.attackIndicator()` (`Crosshair` default pending `GAP-UAH-04`).
+    pub attack_indicator: AttackIndicatorStatus
+    /// `Player.getAttackStrengthScale(0.0f)` in `[0.0, 1.0]` (`1.0` default pending `GAP-UAH-04`).
+    pub attack_strength_scale: f32
+    /// Optional compatibility opacity and bottom safe-area inset.
+    pub compat: ModCompat
+    /// Unpaused HUD tick counter (`Hud.getGuiTicks()` pending `GAP-UAH-04`).
+    pub gui_ticks: i32
+}
+
+/// Creates a `HudEnv` with vanilla default arm (`Right`), attack indicator (`Crosshair`),
+/// full attack strength (`1.0`), `line_height = 9`, and `ModCompat.noop()`.
+@budget(max_heap_allocs: 0)
+pub fn HudEnv.defaults(gui_w: i32, gui_h: i32, gui_ticks: i32) -> HudEnv {
+    HudEnv {
+        gui_w: gui_w
+        gui_h: gui_h
+        line_height: VANILLA_LINE_HEIGHT
+        main_arm: .Right
+        attack_indicator: .Crosshair
+        attack_strength_scale: 1.0f32
+        compat: ModCompat.noop()
+        gui_ticks: gui_ticks
+    }
+}
+
+/// Fixed-capacity list of visible armor slots (at most 4, zero heap allocations).
+@derive(Copy, Eq)
+pub struct VisibleArmor {
+    /// Visible items in display order (already reversed when `cfg.reversed` is `true`).
+    pub items: [EquippedItem; 4]
+    /// Original `InventoryMenu.SLOT_IDS` index (`0 = HEAD .. 3 = FEET`) for each visible entry.
+    pub slot_indices: [u8; 4]
+    /// Number of valid entries in `items` and `slot_indices` (`0..=4`).
+    pub len: u8
+}
+
+/// Returns `true` when `item` meets the low-durability warning threshold,
+/// matching upstream `ArmorHudMod.shouldShowWarning`.
+@budget(max_heap_allocs: 0)
+pub fn should_show_warning(cfg: Config, item: EquippedItem) -> bool {
+    if !item.is_damageable() {
+        return false
+    }
+    let dmg: u32 = if item.damage > item.max_damage { item.max_damage } else { item.damage }
+    let pct: f64 = 1.0f64 - (dmg.to_f64() / item.max_damage.to_f64())
+    let rem: i64 = item.max_damage.to_i64() - dmg.to_i64()
+    pct <= cfg.min_durability_percentage || rem <= cfg.min_durability_value.to_i64()
+}
+
+/// Formats the durability readout string for `item` under `mode`,
+/// matching upstream `ArmorHudMod.getDurabilityText` (returns `""` for `Bar` or
+/// undamaged items in `Percentage` mode).
+pub fn format_durability_text(mode: DurabilityDisplay, item: EquippedItem) -> str {
+    if !item.is_damageable() {
+        return ""
+    }
+    match mode {
+        .Bar => "",
+        .Numeric => {
+            let rem: u32 = item.remaining_durability()
+            let out: str = ""
+            std.text.push_u64(mut out, rem.to_u64())
+            out
+        },
+        .Percentage => {
+            if item.damage == 0u32 {
+                return ""
+            }
+            let dmg: u32 = if item.damage > item.max_damage { item.max_damage } else { item.damage }
+            let pct: f64 = 1.0f64 - (dmg.to_f64() / item.max_damage.to_f64())
+            let fl: f64 = std.f64.floor(pct * 100.0f64)
+            let whole: u64 = if !std.f64.is_finite(fl) || fl <= 0.0f64 {
+                0u64
+            } else if fl >= 100.0f64 {
+                100u64
+            } else {
+                fl.to_u64()
+            }
+            let out: str = ""
+            std.text.push_u64(mut out, whole)
+            out.push("%")
+            out
+        },
+    }
+}
+
+/// Filters `equip.armor` by `cfg.widget_shown` and reverses the result when `cfg.reversed`
+/// is `true`, matching upstream `ArmorHudMod.getArmorItems` + `ArmorHudRenderer.drawArmorHud`.
+@budget(max_heap_allocs: 0)
+pub fn collect_armor_items(cfg: Config, equip: PlayerEquipment) -> VisibleArmor {
+    let e: EquippedItem = EquippedItem.empty()
+    let raw_items: [EquippedItem; 4] = [e, e, e, e]
+    let raw_idx: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    let n: u64 = 0u64
+
+    match cfg.widget_shown {
+        .Always => {
+            let i: u64 = 0u64
+            while i < ARMOR_SLOT_COUNT {
+                raw_items[i] = equip.armor[i]
+                raw_idx[i] = i.to_u8()
+                i += 1u64
+            }
+            n = 4u64
+        },
+        .IfAnyPresent => {
+            let any: bool = false
+            let i: u64 = 0u64
+            while i < ARMOR_SLOT_COUNT {
+                if !equip.armor[i].empty {
+                    any = true
+                }
+                i += 1u64
+            }
+            if any {
+                let j: u64 = 0u64
+                while j < ARMOR_SLOT_COUNT {
+                    raw_items[j] = equip.armor[j]
+                    raw_idx[j] = j.to_u8()
+                    j += 1u64
+                }
+                n = 4u64
+            }
+        },
+        .NotEmpty => {
+            let i: u64 = 0u64
+            while i < ARMOR_SLOT_COUNT {
+                if !equip.armor[i].empty {
+                    raw_items[n] = equip.armor[i]
+                    raw_idx[n] = i.to_u8()
+                    n += 1u64
+                }
+                i += 1u64
+            }
+        },
+        .DamagedPieces => {
+            let i: u64 = 0u64
+            while i < ARMOR_SLOT_COUNT {
+                if should_show_warning(cfg, equip.armor[i]) {
+                    raw_items[n] = equip.armor[i]
+                    raw_idx[n] = i.to_u8()
+                    n += 1u64
+                }
+                i += 1u64
+            }
+        },
+    }
+
+    if !cfg.reversed || n <= 1u64 {
+        return VisibleArmor { items: raw_items, slot_indices: raw_idx, len: n.to_u8() }
+    }
+    let rev_items: [EquippedItem; 4] = [e, e, e, e]
+    let rev_idx: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    let k: u64 = 0u64
+    while k < n {
+        let src: u64 = n - 1u64 - k
+        rev_items[k] = raw_items[src]
+        rev_idx[k] = raw_idx[src]
+        k += 1u64
+    }
+    VisibleArmor { items: rev_items, slot_indices: rev_idx, len: n.to_u8() }
+}
+
+/// Computes the extra horizontal offset next to the hotbar for the offhand slot or
+/// hotbar attack indicator, matching upstream `ArmorHudMod.getWidgetRect`.
+@budget(max_heap_allocs: 0)
+pub fn compute_added_hotbar_offset(cfg: Config, env: HudEnv, offhand_empty: bool) -> i32 {
+    let same_as_main: bool = env.main_arm == cfg.side.as_arm()
+    match cfg.offhand_slot_behavior {
+        .AlwaysIgnore => 0i32,
+        .AlwaysLeaveSpace => if same_as_main { ATTACK_INDICATOR_OFFSET } else { OFFHAND_OFFSET },
+        .Adhere => {
+            if same_as_main {
+                if env.attack_indicator == AttackIndicatorStatus.Hotbar
+                    && std.f32.is_finite(env.attack_strength_scale)
+                    && env.attack_strength_scale < 1.0f32
+                {
+                    ATTACK_INDICATOR_OFFSET
+                } else {
+                    0i32
+                }
+            } else if !offhand_empty {
+                OFFHAND_OFFSET
+            } else {
+                0i32
+            }
+        },
+    }
+}
+
+/// Computes the widget's slot-frame bounding box (excluding external warning icons and
+/// durability text), matching upstream `ArmorHudMod.getWidgetRect`.
+@budget(max_heap_allocs: 0)
+pub fn compute_widget_rect(
+    cfg: Config,
+    env: HudEnv,
+    visible_count: u8,
+    offhand_empty: bool,
+) -> Option<Rect2i> {
+    if visible_count == 0u8 {
+        return .None
+    }
+    let count: i32 = if visible_count > 4u8 { 4i32 } else { visible_count.to_i32() }
+    let s: Config = sanitize_config(cfg)
+
+    let flip: bool = (s.anchor == Anchor.Hotbar && s.side == Side.Left)
+        || (s.anchor != Anchor.Hotbar && s.side == Side.Right)
+    let side_mult: i32 = if flip { -1i32 } else { 1i32 }
+    let side_off_mult: i32 = if flip { -1i32 } else { 0i32 }
+
+    let added_hotbar: i32 = compute_added_hotbar_offset(s, env, offhand_empty)
+    let tex_w: i32 = SIZE + ((count - 1i32) * STEP)
+    let widget_w: i32 = if s.orientation == Orientation.Vertical { SIZE } else { tex_w }
+    let widget_h: i32 = if s.orientation == Orientation.Vertical { tex_w } else { SIZE }
+
+    let base_x: i32 = match s.anchor {
+        .TopCenter => (env.gui_w - widget_w) / 2i32,
+        .Top => (widget_w - env.gui_w) * side_off_mult,
+        .VertCenter => (widget_w - env.gui_w) * side_off_mult,
+        .Bottom => (widget_w - env.gui_w) * side_off_mult,
+        .Hotbar => (env.gui_w / 2i32) + ((HOTBAR_OFFSET + added_hotbar) * side_mult) + (widget_w * side_off_mult),
+    }
+    let x: i32 = s.offset_x * side_mult + base_x
+
+    let safe_area: i32 = if env.compat.screen_safe_area < -10000i32 {
+        -10000i32
+    } else if env.compat.screen_safe_area > 10000i32 {
+        10000i32
+    } else {
+        env.compat.screen_safe_area
+    }
+    let y: i32 = match s.anchor {
+        .Bottom => env.gui_h - widget_h - s.offset_y - safe_area,
+        .Hotbar => env.gui_h - widget_h - s.offset_y - safe_area,
+        .Top => s.offset_y,
+        .TopCenter => s.offset_y,
+        .VertCenter => (env.gui_h - widget_h) / 2i32 + s.offset_y,
+    }
+
+    .Some(Rect2i { x: x, y: y, width: widget_w, height: widget_h })
+}
+
+/// Computes the effective widget bounding box including external warning icon and
+/// durability text height in horizontal mode, matching upstream `ArmorHudMod.getEffectiveWidgetRect`.
+@budget(max_heap_allocs: 0)
+pub fn compute_effective_widget_rect(
+    cfg: Config,
+    env: HudEnv,
+    visible_count: u8,
+    offhand_empty: bool,
+) -> Option<Rect2i> {
+    let .Some(r) = compute_widget_rect(cfg, env, visible_count, offhand_empty) else {
+        return .None
+    }
+    let s: Config = sanitize_config(cfg)
+    if s.orientation != Orientation.Horizontal {
+        return .Some(r)
+    }
+    let add_h: i32 = 0i32
+    if s.warning_shown {
+        add_h += WARNING_SIZE + 2i32 + (s.warning_bob_intensity / 2i32)
+    }
+    if s.durability_display != DurabilityDisplay.Bar {
+        let lh: i32 = if env.line_height > 0i32 { env.line_height } else { VANILLA_LINE_HEIGHT }
+        add_h += lh
+    }
+    let ny: i32 = if !s.anchor.is_top() { r.y - add_h } else { r.y }
+    .Some(Rect2i { x: r.x, y: ny, width: r.width, height: r.height + add_h })
+}
+
+/// Vertical push offsets requested for vanilla HUD overlays, matching upstream's
+/// `MixinBossHealthOverlay`, `MixinHud`, and `MixinSubtitleOverlay`.
+@derive(Copy, Eq)
+pub struct OverlayPushOffsets {
+    /// Downward shift in logical GUI pixels for `BossHealthOverlay`.
+    pub bossbar_down: i32
+    /// Downward shift in logical GUI pixels for `Hud.extractEffects`.
+    pub status_effects_down: i32
+    /// Upward shift in logical GUI pixels for `SubtitleOverlay` (`>= 0`).
+    pub subtitles_up: i32
+}
+
+/// Computes the three vanilla HUD overlay push offsets for the current config and widget bounds.
+@budget(max_heap_allocs: 0)
+pub fn compute_overlay_push_offsets(
+    cfg: Config,
+    env: HudEnv,
+    visible_count: u8,
+    offhand_empty: bool,
+) -> OverlayPushOffsets {
+    let zero: OverlayPushOffsets = OverlayPushOffsets {
+        bossbar_down: 0i32
+        status_effects_down: 0i32
+        subtitles_up: 0i32
+    }
+    if !cfg.enabled {
+        return zero
+    }
+    let .Some(eff) = compute_effective_widget_rect(cfg, env, visible_count, offhand_empty) else {
+        return zero
+    }
+    let boss: i32 = if cfg.push_bossbars && cfg.anchor == Anchor.TopCenter {
+        eff.y + eff.height
+    } else {
+        0i32
+    }
+    let effects: i32 = if cfg.push_status_effect_icons && cfg.anchor == Anchor.Top && cfg.side == Side.Right {
+        eff.y + eff.height
+    } else {
+        0i32
+    }
+    let subs: i32 = if cfg.push_subtitles && cfg.anchor == Anchor.Bottom && cfg.side == Side.Right {
+        let diff: i32 = eff.height - SUBTITLE_BASE_MARGIN
+        if diff > 0i32 { diff } else { 0i32 }
+    } else {
+        0i32
+    }
+    OverlayPushOffsets {
+        bossbar_down: boss
+        status_effects_down: effects
+        subtitles_up: subs
+    }
+}
+
+/// Computes the side on which vertical-mode durability text and warning icons are placed,
+/// matching upstream `ArmorHudRenderer.drawArmorHud` (away from the hotbar when anchored to it).
+@budget(max_heap_allocs: 0)
+pub fn compute_extras_side(cfg: Config) -> Side {
+    if cfg.anchor == Anchor.Hotbar { cfg.side } else { cfg.side.opposite() }
+}
+
+/// Computes the per-icon vertical bob offset in logical GUI pixels, matching upstream
+/// `(int) (rng.nextInt(intensity) - Math.ceil(intensity / 2F))`. Returns `0` when `intensity <= 0`.
+@budget(max_heap_allocs: 0)
+pub fn compute_warning_bob_offset(mut rng: JavaRandom, intensity: i32) -> i32 {
+    if intensity <= 0i32 {
+        return 0i32
+    }
+    let capped: i32 = if intensity > MAX_BOB_INTENSITY { MAX_BOB_INTENSITY } else { intensity }
+    let half_ceil: i32 = (capped + 1i32) / 2i32
+    rng.next_int(capped) - half_ceil
+}
+
+/// Computes the top-left `(x, y)` of the vanilla offhand slot in logical GUI pixels,
+/// matching upstream `ArmorHudRenderer.renderMainAndOffhand`.
+@budget(max_heap_allocs: 0)
+pub fn compute_offhand_slot_pos(gui_w: i32, gui_h: i32, main_arm: HumanoidArm) -> (i32, i32) {
+    let x: i32 = if main_arm == HumanoidArm.Right {
+        (gui_w / 2i32) - HOTBAR_HALF_WIDTH - OFFHAND_OFFSET
+    } else {
+        (gui_w / 2i32) + HOTBAR_HALF_WIDTH + OFFHAND_RIGHT_GAP
+    }
+    (x, gui_h - SIZE)
+}
+
+/// Computes the centered `(center_x, y)` anchor for the main-hand outlined durability text,
+/// matching upstream `ArmorHudRenderer.renderMainAndOffhand`.
+@budget(max_heap_allocs: 0)
+pub fn compute_mainhand_text_anchor(gui_w: i32, gui_h: i32, selected_slot: u32) -> (i32, i32) {
+    let sel: i32 = if selected_slot > marrow.PLAYER_MAX_HOTBAR_SLOT { 0i32 } else { selected_slot.to_i32() }
+    let cx: i32 = (gui_w / 2i32) - HOTBAR_HALF_WIDTH + sel * STEP + (SIZE / 2i32)
+    let y: i32 = gui_h - SIZE - 1i32
+    (cx, y)
+}
+
+/// Fixed-capacity list of slot-chrome sprite blits (at most 4, zero heap allocations).
+@derive(Copy, Eq)
+pub struct ChromeBlitPlan {
+    /// Planned sprite blits in draw order.
+    pub blits: [SpriteBlit; 4]
+    /// Number of valid entries in `blits` (`0..=4`).
+    pub len: u8
+}
+
+@budget(max_heap_allocs: 0)
+priv fn make_chrome_blit(
+    sprite_key: u64,
+    u: i32,
+    v: i32,
+    lx: i32,
+    ly: i32,
+    w: i32,
+    h: i32,
+    origin: Rect2i,
+    vertical: bool,
+) -> SpriteBlit {
+    let src: Rect2i = Rect2i { x: u, y: v, width: w, height: h }
+    let dst: Rect2i = if vertical {
+        // Matches `translate(origin.x, origin.y); rotate(+pi/2); translate(0, -SIZE)`.
+        Rect2i {
+            x: origin.x + (SIZE - ly - h)
+            y: origin.y + lx
+            width: h
+            height: w
+        }
+    } else {
+        Rect2i {
+            x: origin.x + lx
+            y: origin.y + ly
+            width: w
+            height: h
+        }
+    }
+    SpriteBlit {
+        sprite_key: sprite_key
+        src: src
+        dst: dst
+        rot90_cw: vertical
+    }
+}
+
+/// Plans the exact vanilla GUI sprite sub-rectangle blits for `style`, `orientation`, and
+/// `slot_count` (`1..=4`), matching upstream `ArmorHudRenderer.drawArmorHud`.
+@budget(max_heap_allocs: 0)
+pub fn plan_slot_chrome(
+    style: Style,
+    orientation: Orientation,
+    slot_count: u8,
+    origin: Rect2i,
+) -> ChromeBlitPlan {
+    let z: SpriteBlit = sprite_blit_empty()
+    let blits: [SpriteBlit; 4] = [z, z, z, z]
+    if slot_count == 0u8 || style == Style.None {
+        return ChromeBlitPlan { blits: blits, len: 0u8 }
+    }
+    let n: i32 = if slot_count > 4u8 { 4i32 } else { slot_count.to_i32() }
+    let tw: i32 = SIZE + ((n - 1i32) * STEP)
+    let vert: bool = orientation == Orientation.Vertical
+    let hb: u64 = hotbar_sprite_key()
+    let oh: u64 = hotbar_offhand_left_sprite_key()
+    let len: u64 = 0u64
+
+    match style {
+        .Hotbar => {
+            blits[0u64] = make_chrome_blit(hb, 0i32, 0i32, 0i32, 0i32, tw - 3i32, SIZE, origin, vert)
+            blits[1u64] = make_chrome_blit(hb, HOTBAR_SPRITE_W - 3i32, 0i32, tw - 3i32, 0i32, 3i32, SIZE, origin, vert)
+            len = 2u64
+        },
+        .RoundedCorners => {
+            if n > 1i32 {
+                blits[0u64] = make_chrome_blit(oh, 0i32, 1i32, 0i32, 0i32, 3i32, SIZE, origin, vert)
+                blits[1u64] = make_chrome_blit(hb, 3i32, 0i32, 3i32, 0i32, tw - 6i32, SIZE, origin, vert)
+                blits[2u64] = make_chrome_blit(oh, SIZE - 3i32, 1i32, tw - 3i32, 0i32, 3i32, SIZE, origin, vert)
+                len = 3u64
+            } else {
+                blits[0u64] = make_chrome_blit(oh, 0i32, 1i32, 0i32, 0i32, SIZE, SIZE, origin, vert)
+                len = 1u64
+            }
+        },
+        .Rounded => {
+            if n > 1i32 {
+                let bw: i32 = (SIZE - STEP) / 2i32
+                blits[len] = make_chrome_blit(oh, 0i32, 1i32, 0i32, 0i32, SIZE - bw, SIZE, origin, vert)
+                len += 1u64
+                let i: i32 = 1i32
+                while i < n - 1i32 {
+                    blits[len] = make_chrome_blit(oh, bw, 1i32, bw + i * STEP, 0i32, STEP, SIZE, origin, vert)
+                    len += 1u64
+                    i += 1i32
+                }
+                blits[len] = make_chrome_blit(oh, 1i32, 1i32, tw - STEP - bw, 0i32, SIZE - bw, SIZE, origin, vert)
+                len += 1u64
+            } else {
+                blits[0u64] = make_chrome_blit(oh, 0i32, 1i32, 0i32, 0i32, SIZE, SIZE, origin, vert)
+                len = 1u64
+            }
+        },
+        .None => {},
+    }
+    ChromeBlitPlan { blits: blits, len: len.to_u8() }
+}
+
+/// Compact per-slot memory used by `BreakSoundTracker`.
+@derive(Copy, Eq)
+pub struct TrackedSlot {
+    /// `true` when the previous tick's slot was empty.
+    pub empty: bool
+    /// Previous tick's full 64-bit `xxh64` item identifier.
+    pub item_hash: u64
+    /// Previous tick's damage value (`0` when empty).
+    pub damage: u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn tracked_slot_empty() -> TrackedSlot {
+    TrackedSlot { empty: true, item_hash: 0u64, damage: 0u32 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn tracked_slot_from(item: EquippedItem) -> TrackedSlot {
+    if item.empty {
+        tracked_slot_empty()
+    } else {
+        TrackedSlot {
+            empty: false
+            item_hash: item.item_hash
+            damage: item.damage
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn tracked_same_item(last: TrackedSlot, cur: EquippedItem) -> bool {
+    if last.empty && cur.empty {
+        true
+    } else if last.empty || cur.empty {
+        false
+    } else {
+        last.item_hash == cur.item_hash
+    }
+}
+
+/// Per-tick tracker for `ukus-armor-hud:armor_breaking`, matching upstream
+/// `ArmorHudMod.lastStacks` and `ArmorHudMod.shouldPlayBreakSound`.
+@derive(Copy, Eq)
+pub struct BreakSoundTracker {
+    /// Last observed item identity and damage for `ALL_SLOTS` (`HEAD, CHEST, LEGS, FEET, MAINHAND, OFFHAND`).
+    pub last: [TrackedSlot; 6]
+}
+
+/// Creates a fresh `BreakSoundTracker` initialized to 6 empty slots.
+@budget(max_heap_allocs: 0)
+pub fn BreakSoundTracker.new() -> BreakSoundTracker {
+    let e: TrackedSlot = tracked_slot_empty()
+    BreakSoundTracker { last: [e, e, e, e, e, e] }
+}
+
+/// Resets all 6 tracked slots to empty (called on world disconnect / shutdown).
+@budget(max_heap_allocs: 0)
+pub fn BreakSoundTracker.reset(mut tr: BreakSoundTracker) {
+    let e: TrackedSlot = tracked_slot_empty()
+    let i: u64 = 0u64
+    while i < ALL_SLOT_COUNT {
+        tr.last[i] = e
+        i += 1u64
+    }
+}
+
+/// Advances the tracker by one client tick and returns `true` when `armor_breaking` should play,
+/// matching upstream `ArmorHudMod.shouldPlayBreakSound` (including early return on first trigger,
+/// loud equip of damaged armor/offhand, and suppressing main-hand switches between different items).
+@budget(max_heap_allocs: 0)
+pub fn BreakSoundTracker.step(mut tr: BreakSoundTracker, cfg: Config, equip: PlayerEquipment) -> bool {
+    let i: u64 = 0u64
+    while i < ALL_SLOT_COUNT {
+        let cur: EquippedItem = equip.slot_at(i)
+        let prev: TrackedSlot = tr.last[i]
+        tr.last[i] = tracked_slot_from(cur)
+
+        let cur_dmg: u32 = if cur.empty { 0u32 } else { cur.damage }
+        let dmg_changed_and_low: bool = prev.damage != cur_dmg && should_show_warning(cfg, cur)
+        let is_mh: bool = i == ALL_SLOT_MAINHAND
+        let is_oh: bool = i == ALL_SLOT_OFFHAND
+        let mh_diff: bool = is_mh && !tracked_same_item(prev, cur)
+        let is_armor: bool = !is_mh && !is_oh
+        let slot_allowed: bool = is_armor
+            || (is_mh && cfg.main_hand_durability)
+            || (is_oh && cfg.off_hand_durability)
+        if dmg_changed_and_low && !mh_diff && slot_allowed {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Formats the toggle keybind overlay message matching `Ukutils.registerToggleBind`
+/// (`"<base_msg> ON"` or `"<base_msg> OFF"`).
+pub fn format_toggle_message(base_msg: str, enabled: bool) -> str {
+    let out: str = base_msg.clone()
+    out.push(if enabled { " ON" } else { " OFF" })
+    out
+}
+
+/// Returns `true` when the armor HUD and hand durability overlays should render on the
+/// current frame.
+///
+/// Note on `pause_open || screen_open`: while `HOOK_HUD_2D` submits at `POST_GUI`
+/// (above vanilla `Screen` blur, `ChatScreen`, and `PauseScreen`), overlays must be
+/// suppressed while a vanilla screen is open to prevent leaking on top of screens.
+/// Once Marrow adds HUD-phase rendering (`GAP-UAH-03`), `screen_open` suppression is removed.
+@budget(max_heap_allocs: 0)
+pub fn should_draw_hud(
+    cfg: Config,
+    hud_hidden: bool,
+    pause_open: bool,
+    screen_open: bool,
+    game_mode: u8,
+) -> bool {
+    if !cfg.enabled || hud_hidden || pause_open || screen_open {
+        return false
+    }
+    game_mode != marrow.GAME_MODE_SPECTATOR && game_mode != marrow.GAME_MODE_UNKNOWN
+}

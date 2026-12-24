@@ -1,0 +1,848 @@
+namespace ukusarmorhud
+
+// Client-side configuration matching upstream `ru.berdinskiybear.armorhud.config.ArmorHudConfig`
+// (version `0.15.0+mc26.4`: all 22 options, exact field names, defaults, and 7 enums).
+//
+// Persisted via `marrow.Save.cfg_get` / `cfg_set` into `<game_dir>/config/ukusarmorhud.bcfg`.
+// Session-only UI state (such as whether the config screen is open) is never persisted here.
+
+/// Total number of upstream `ArmorHudConfig` options.
+pub const CONFIG_OPTION_COUNT: u32 = 22u32
+
+/// Default `minDurabilityValue` (remaining durability points, inclusive).
+pub const DEFAULT_MIN_DURABILITY_VALUE: i32 = 20i32
+
+/// Default `minDurabilityPercentage` (`0.1` = 10%, inclusive).
+pub const DEFAULT_MIN_DURABILITY_PERCENTAGE: f64 = 0.1f64
+
+/// Default `warningBobIntensity` (logical GUI pixels; `0` disables bobbing).
+pub const DEFAULT_WARNING_BOB_INTENSITY: i32 = 3i32
+
+/// Minimum allowed `offsetX` / `offsetY` (prevents `i32` overflow in layout math).
+pub const MIN_OFFSET: i32 = -10000i32
+
+/// Maximum allowed `offsetX` / `offsetY` (prevents `i32` overflow in layout math).
+pub const MAX_OFFSET: i32 = 10000i32
+
+/// Minimum allowed `minDurabilityValue` (`-1` disables the flat-value warning threshold).
+pub const MIN_DURABILITY_VALUE_LO: i32 = -1i32
+
+/// Maximum allowed `minDurabilityValue`.
+pub const MIN_DURABILITY_VALUE_HI: i32 = 1_000_000_000i32
+
+/// Minimum allowed `warningBobIntensity` (`0` disables bobbing; prevents negative RNG bounds).
+pub const MIN_BOB_INTENSITY: i32 = 0i32
+
+/// Maximum allowed `warningBobIntensity`.
+pub const MAX_BOB_INTENSITY: i32 = 64i32
+
+/// Config key: master toggle for the armor HUD and hand durability overlays.
+pub const CFG_ENABLED: str = "enabled"
+/// Config key: screen anchor (`top_center`, `top`, `vertical_center`, `bottom`, `hotbar`).
+pub const CFG_ANCHOR: str = "anchor"
+/// Config key: preferred side (`left`, `right`).
+pub const CFG_SIDE: str = "side"
+/// Config key: horizontal offset in logical GUI pixels.
+pub const CFG_OFFSET_X: str = "offsetX"
+/// Config key: vertical offset in logical GUI pixels.
+pub const CFG_OFFSET_Y: str = "offsetY"
+/// Config key: slot frame style (`hotbar`, `rounded_corners`, `rounded`, `none`).
+pub const CFG_STYLE: str = "style"
+/// Config key: widget orientation (`horizontal`, `vertical`).
+pub const CFG_ORIENTATION: str = "orientation"
+/// Config key: slot visibility rule (`always`, `if_any_present`, `not_empty`, `damaged_pieces`).
+pub const CFG_WIDGET_SHOWN: str = "widgetShown"
+/// Config key: offhand/attack-indicator spacing (`always_ignore`, `adhere`, `always_leave_space`).
+pub const CFG_OFFHAND_SLOT_BEHAVIOR: str = "offhandSlotBehavior"
+/// Config key: durability readout mode (`bar`, `numeric`, `percentage`).
+pub const CFG_DURABILITY_DISPLAY: str = "durabilityDisplay"
+/// Config key: show offhand durability text/warning and trigger offhand break sound.
+pub const CFG_OFF_HAND_DURABILITY: str = "offHandDurability"
+/// Config key: show main-hand durability text and trigger main-hand break sound.
+pub const CFG_MAIN_HAND_DURABILITY: str = "mainHandDurability"
+/// Config key: push vanilla bossbars down when anchored at `top_center`.
+pub const CFG_PUSH_BOSSBARS: str = "pushBossbars"
+/// Config key: push vanilla status effect icons down when anchored at `top` + `right`.
+pub const CFG_PUSH_STATUS_EFFECT_ICONS: str = "pushStatusEffectIcons"
+/// Config key: push vanilla subtitles up when anchored at `bottom` + `right`.
+pub const CFG_PUSH_SUBTITLES: str = "pushSubtitles"
+/// Config key: reverse displayed armor slot order (`FEET..HEAD` instead of `HEAD..FEET`).
+pub const CFG_REVERSED: str = "reversed"
+/// Config key: draw vanilla empty-slot armor icons in empty slots when shown.
+pub const CFG_ICONS_SHOWN: str = "iconsShown"
+/// Config key: draw `warn.png` next to low-durability armor/offhand items.
+pub const CFG_WARNING_SHOWN: str = "warningShown"
+/// Config key: play `ukus-armor-hud:armor_breaking` when a tracked item takes damage while low.
+pub const CFG_PLAY_BREAK_SOUND: str = "playBreakSound"
+/// Config key: low-durability remaining-points threshold (inclusive).
+pub const CFG_MIN_DURABILITY_VALUE: str = "minDurabilityValue"
+/// Config key: low-durability remaining-fraction threshold in `[0.0, 1.0]` (inclusive).
+pub const CFG_MIN_DURABILITY_PERCENTAGE: str = "minDurabilityPercentage"
+/// Config key: vertical jitter amplitude for the warning icon (`0` disables bobbing).
+pub const CFG_WARNING_BOB_INTENSITY: str = "warningBobIntensity"
+
+/// Screen anchor point matching upstream `ArmorHudConfig.Anchor`.
+@derive(Copy, Eq)
+pub enum Anchor {
+    /// Centered along the top edge of the screen.
+    TopCenter
+    /// Top corner on the configured `Side`.
+    Top
+    /// Vertically centered along the configured `Side`.
+    VertCenter
+    /// Bottom corner on the configured `Side`.
+    Bottom
+    /// Next to the vanilla hotbar on the configured `Side`.
+    Hotbar
+}
+
+/// Returns `true` when `a` sits along the top edge (`Top` or `TopCenter`).
+@budget(max_heap_allocs: 0)
+pub fn Anchor.is_top(a: Anchor) -> bool {
+    a == Anchor.Top || a == Anchor.TopCenter
+}
+
+/// Returns the canonical lowercase config string for `a`.
+@budget(max_heap_allocs: 0)
+pub fn Anchor.to_cfg_str(a: Anchor) -> str {
+    match a {
+        .TopCenter => "top_center",
+        .Top => "top",
+        .VertCenter => "vertical_center",
+        .Bottom => "bottom",
+        .Hotbar => "hotbar",
+    }
+}
+
+/// Returns the zero-based enum index for `a` (`0..=4`).
+@budget(max_heap_allocs: 0)
+pub fn Anchor.to_index(a: Anchor) -> u32 {
+    match a {
+        .TopCenter => 0u32,
+        .Top => 1u32,
+        .VertCenter => 2u32,
+        .Bottom => 3u32,
+        .Hotbar => 4u32,
+    }
+}
+
+/// Converts a zero-based index (`0..=4`) to `Anchor`, defaulting to `Hotbar`.
+@budget(max_heap_allocs: 0)
+pub fn Anchor.from_index(idx: u32) -> Anchor {
+    match idx {
+        0u32 => .TopCenter,
+        1u32 => .Top,
+        2u32 => .VertCenter,
+        3u32 => .Bottom,
+        _ => .Hotbar,
+    }
+}
+
+/// Parses an `Anchor` from its serialized name or Java enum name (case-insensitive).
+pub fn parse_anchor_cfg(raw: str, fallback: Anchor) -> Anchor {
+    let t: str = raw.trim()
+    if ascii_eq_ignore_case(t, "top_center") {
+        .TopCenter
+    } else if ascii_eq_ignore_case(t, "top") {
+        .Top
+    } else if ascii_eq_ignore_case(t, "vertical_center") || ascii_eq_ignore_case(t, "vert_center") {
+        .VertCenter
+    } else if ascii_eq_ignore_case(t, "bottom") {
+        .Bottom
+    } else if ascii_eq_ignore_case(t, "hotbar") {
+        .Hotbar
+    } else {
+        fallback
+    }
+}
+
+/// Horizontal side matching upstream `ArmorHudConfig.Side`.
+@derive(Copy, Eq)
+pub enum Side {
+    /// Left side of the screen or hotbar.
+    Left
+    /// Right side of the screen or hotbar.
+    Right
+}
+
+/// Returns the opposite `Side`.
+@budget(max_heap_allocs: 0)
+pub fn Side.opposite(s: Side) -> Side {
+    if s == Side.Left { .Right } else { .Left }
+}
+
+/// Converts `s` to the corresponding `HumanoidArm`.
+@budget(max_heap_allocs: 0)
+pub fn Side.as_arm(s: Side) -> HumanoidArm {
+    if s == Side.Left { .Left } else { .Right }
+}
+
+/// Returns the canonical lowercase config string for `s`.
+@budget(max_heap_allocs: 0)
+pub fn Side.to_cfg_str(s: Side) -> str {
+    match s {
+        .Left => "left",
+        .Right => "right",
+    }
+}
+
+/// Returns the zero-based enum index for `s` (`0..=1`).
+@budget(max_heap_allocs: 0)
+pub fn Side.to_index(s: Side) -> u32 {
+    if s == Side.Left { 0u32 } else { 1u32 }
+}
+
+/// Converts a zero-based index (`0..=1`) to `Side`, defaulting to `Left`.
+@budget(max_heap_allocs: 0)
+pub fn Side.from_index(idx: u32) -> Side {
+    if idx == 1u32 { .Right } else { .Left }
+}
+
+/// Parses a `Side` from its serialized name (case-insensitive).
+pub fn parse_side_cfg(raw: str, fallback: Side) -> Side {
+    let t: str = raw.trim()
+    if ascii_eq_ignore_case(t, "left") {
+        .Left
+    } else if ascii_eq_ignore_case(t, "right") {
+        .Right
+    } else {
+        fallback
+    }
+}
+
+/// Offhand slot and hotbar attack-indicator spacing rule matching `ArmorHudConfig.OffhandSlotBehavior`.
+@derive(Copy, Eq)
+pub enum OffhandSlotBehavior {
+    /// Never shift away from the offhand slot or hotbar attack indicator.
+    AlwaysIgnore
+    /// Shift only when the offhand slot is occupied or the hotbar attack indicator is recharging.
+    Adhere
+    /// Always reserve space for the offhand slot (off-arm side) or attack indicator (main-arm side).
+    AlwaysLeaveSpace
+}
+
+/// Returns the canonical lowercase config string for `b`.
+@budget(max_heap_allocs: 0)
+pub fn OffhandSlotBehavior.to_cfg_str(b: OffhandSlotBehavior) -> str {
+    match b {
+        .AlwaysIgnore => "always_ignore",
+        .Adhere => "adhere",
+        .AlwaysLeaveSpace => "always_leave_space",
+    }
+}
+
+/// Returns the zero-based enum index for `b` (`0..=2`).
+@budget(max_heap_allocs: 0)
+pub fn OffhandSlotBehavior.to_index(b: OffhandSlotBehavior) -> u32 {
+    match b {
+        .AlwaysIgnore => 0u32,
+        .Adhere => 1u32,
+        .AlwaysLeaveSpace => 2u32,
+    }
+}
+
+/// Converts a zero-based index (`0..=2`) to `OffhandSlotBehavior`, defaulting to `Adhere`.
+@budget(max_heap_allocs: 0)
+pub fn OffhandSlotBehavior.from_index(idx: u32) -> OffhandSlotBehavior {
+    match idx {
+        0u32 => .AlwaysIgnore,
+        1u32 => .Adhere,
+        2u32 => .AlwaysLeaveSpace,
+        _ => .Adhere,
+    }
+}
+
+/// Parses an `OffhandSlotBehavior` from its serialized name (case-insensitive).
+pub fn parse_offhand_behavior_cfg(raw: str, fallback: OffhandSlotBehavior) -> OffhandSlotBehavior {
+    let t: str = raw.trim()
+    if ascii_eq_ignore_case(t, "always_ignore") {
+        .AlwaysIgnore
+    } else if ascii_eq_ignore_case(t, "adhere") {
+        .Adhere
+    } else if ascii_eq_ignore_case(t, "always_leave_space") {
+        .AlwaysLeaveSpace
+    } else {
+        fallback
+    }
+}
+
+/// Slot visibility rule matching upstream `ArmorHudConfig.WidgetShown`.
+@derive(Copy, Eq)
+pub enum WidgetShown {
+    /// Always show all 4 armor slots, even when empty.
+    Always
+    /// Show all 4 armor slots when at least one is non-empty; hide otherwise.
+    IfAnyPresent
+    /// Show only non-empty armor slots.
+    NotEmpty
+    /// Show only armor pieces currently triggering the low-durability warning.
+    DamagedPieces
+}
+
+/// Returns `true` when empty-slot placeholder icons may be drawn (`Always` or `IfAnyPresent`).
+@budget(max_heap_allocs: 0)
+pub fn WidgetShown.should_draw_empty_slots(w: WidgetShown) -> bool {
+    w == WidgetShown.Always || w == WidgetShown.IfAnyPresent
+}
+
+/// Returns the canonical lowercase config string for `w`.
+@budget(max_heap_allocs: 0)
+pub fn WidgetShown.to_cfg_str(w: WidgetShown) -> str {
+    match w {
+        .Always => "always",
+        .IfAnyPresent => "if_any_present",
+        .NotEmpty => "not_empty",
+        .DamagedPieces => "damaged_pieces",
+    }
+}
+
+/// Returns the zero-based enum index for `w` (`0..=3`).
+@budget(max_heap_allocs: 0)
+pub fn WidgetShown.to_index(w: WidgetShown) -> u32 {
+    match w {
+        .Always => 0u32,
+        .IfAnyPresent => 1u32,
+        .NotEmpty => 2u32,
+        .DamagedPieces => 3u32,
+    }
+}
+
+/// Converts a zero-based index (`0..=3`) to `WidgetShown`, defaulting to `NotEmpty`.
+@budget(max_heap_allocs: 0)
+pub fn WidgetShown.from_index(idx: u32) -> WidgetShown {
+    match idx {
+        0u32 => .Always,
+        1u32 => .IfAnyPresent,
+        2u32 => .NotEmpty,
+        3u32 => .DamagedPieces,
+        _ => .NotEmpty,
+    }
+}
+
+/// Parses a `WidgetShown` from its serialized name (case-insensitive).
+pub fn parse_widget_shown_cfg(raw: str, fallback: WidgetShown) -> WidgetShown {
+    let t: str = raw.trim()
+    if ascii_eq_ignore_case(t, "always") {
+        .Always
+    } else if ascii_eq_ignore_case(t, "if_any_present") {
+        .IfAnyPresent
+    } else if ascii_eq_ignore_case(t, "not_empty") {
+        .NotEmpty
+    } else if ascii_eq_ignore_case(t, "damaged_pieces") {
+        .DamagedPieces
+    } else {
+        fallback
+    }
+}
+
+/// Slot background frame style matching upstream `ArmorHudConfig.Style`.
+@derive(Copy, Eq)
+pub enum Style {
+    /// Vanilla hotbar frame sliced to the visible slot count.
+    Hotbar
+    /// Vanilla hotbar interior with offhand-slot rounded outer endcaps.
+    RoundedCorners
+    /// Each slot sliced from the vanilla offhand-slot frame.
+    Rounded
+    /// No background slot frame (items and decorations only).
+    None
+}
+
+/// Returns the canonical lowercase config string for `s`.
+@budget(max_heap_allocs: 0)
+pub fn Style.to_cfg_str(s: Style) -> str {
+    match s {
+        .Hotbar => "hotbar",
+        .RoundedCorners => "rounded_corners",
+        .Rounded => "rounded",
+        .None => "none",
+    }
+}
+
+/// Returns the zero-based enum index for `s` (`0..=3`).
+@budget(max_heap_allocs: 0)
+pub fn Style.to_index(s: Style) -> u32 {
+    match s {
+        .Hotbar => 0u32,
+        .RoundedCorners => 1u32,
+        .Rounded => 2u32,
+        .None => 3u32,
+    }
+}
+
+/// Converts a zero-based index (`0..=3`) to `Style`, defaulting to `Hotbar`.
+@budget(max_heap_allocs: 0)
+pub fn Style.from_index(idx: u32) -> Style {
+    match idx {
+        0u32 => .Hotbar,
+        1u32 => .RoundedCorners,
+        2u32 => .Rounded,
+        3u32 => .None,
+        _ => .Hotbar,
+    }
+}
+
+/// Parses a `Style` from its serialized name (case-insensitive).
+pub fn parse_style_cfg(raw: str, fallback: Style) -> Style {
+    let t: str = raw.trim()
+    if ascii_eq_ignore_case(t, "hotbar") {
+        .Hotbar
+    } else if ascii_eq_ignore_case(t, "rounded_corners") {
+        .RoundedCorners
+    } else if ascii_eq_ignore_case(t, "rounded") {
+        .Rounded
+    } else if ascii_eq_ignore_case(t, "none") {
+        .None
+    } else {
+        fallback
+    }
+}
+
+/// Widget layout orientation matching upstream `ArmorHudConfig.Orientation`.
+@derive(Copy, Eq)
+pub enum Orientation {
+    /// Slots arranged left to right.
+    Horizontal
+    /// Slots arranged top to bottom (slot chrome rotated 90 degrees clockwise).
+    Vertical
+}
+
+/// Returns the canonical lowercase config string for `o`.
+@budget(max_heap_allocs: 0)
+pub fn Orientation.to_cfg_str(o: Orientation) -> str {
+    match o {
+        .Horizontal => "horizontal",
+        .Vertical => "vertical",
+    }
+}
+
+/// Returns the zero-based enum index for `o` (`0..=1`).
+@budget(max_heap_allocs: 0)
+pub fn Orientation.to_index(o: Orientation) -> u32 {
+    if o == Orientation.Horizontal { 0u32 } else { 1u32 }
+}
+
+/// Converts a zero-based index (`0..=1`) to `Orientation`, defaulting to `Horizontal`.
+@budget(max_heap_allocs: 0)
+pub fn Orientation.from_index(idx: u32) -> Orientation {
+    if idx == 1u32 { .Vertical } else { .Horizontal }
+}
+
+/// Parses an `Orientation` from its serialized name (case-insensitive).
+pub fn parse_orientation_cfg(raw: str, fallback: Orientation) -> Orientation {
+    let t: str = raw.trim()
+    if ascii_eq_ignore_case(t, "horizontal") {
+        .Horizontal
+    } else if ascii_eq_ignore_case(t, "vertical") {
+        .Vertical
+    } else {
+        fallback
+    }
+}
+
+/// Durability readout mode matching upstream `ArmorHudConfig.DurabilityDisplay`.
+@derive(Copy, Eq)
+pub enum DurabilityDisplay {
+    /// Vanilla durability bar on the item icon only (no extra text).
+    Bar
+    /// Remaining durability integer (`maxDamage - damage`) beside/above the slot.
+    Numeric
+    /// Floored remaining durability percentage (`"87%"`), blank when undamaged (`damage == 0`).
+    Percentage
+}
+
+/// Returns the canonical lowercase config string for `d`.
+@budget(max_heap_allocs: 0)
+pub fn DurabilityDisplay.to_cfg_str(d: DurabilityDisplay) -> str {
+    match d {
+        .Bar => "bar",
+        .Numeric => "numeric",
+        .Percentage => "percentage",
+    }
+}
+
+/// Returns the zero-based enum index for `d` (`0..=2`).
+@budget(max_heap_allocs: 0)
+pub fn DurabilityDisplay.to_index(d: DurabilityDisplay) -> u32 {
+    match d {
+        .Bar => 0u32,
+        .Numeric => 1u32,
+        .Percentage => 2u32,
+    }
+}
+
+/// Converts a zero-based index (`0..=2`) to `DurabilityDisplay`, defaulting to `Bar`.
+@budget(max_heap_allocs: 0)
+pub fn DurabilityDisplay.from_index(idx: u32) -> DurabilityDisplay {
+    match idx {
+        0u32 => .Bar,
+        1u32 => .Numeric,
+        2u32 => .Percentage,
+        _ => .Bar,
+    }
+}
+
+/// Parses a `DurabilityDisplay` from its serialized name (case-insensitive).
+pub fn parse_durability_display_cfg(raw: str, fallback: DurabilityDisplay) -> DurabilityDisplay {
+    let t: str = raw.trim()
+    if ascii_eq_ignore_case(t, "bar") {
+        .Bar
+    } else if ascii_eq_ignore_case(t, "numeric") {
+        .Numeric
+    } else if ascii_eq_ignore_case(t, "percentage") {
+        .Percentage
+    } else {
+        fallback
+    }
+}
+
+/// All 22 client-side configuration options matching upstream `ArmorHudConfig` (`0.15.0+mc26.4`).
+@derive(Copy, Eq)
+pub struct Config {
+    /// Master switch for the armor HUD and hand durability overlays.
+    pub enabled: bool
+    /// Screen anchor point.
+    pub anchor: Anchor
+    /// Preferred horizontal side.
+    pub side: Side
+    /// Horizontal offset in logical GUI pixels (positive moves away from the anchor edge/hotbar).
+    pub offset_x: i32
+    /// Vertical offset in logical GUI pixels.
+    pub offset_y: i32
+    /// Slot background frame style.
+    pub style: Style
+    /// Horizontal or vertical slot layout.
+    pub orientation: Orientation
+    /// Which armor slots are shown.
+    pub widget_shown: WidgetShown
+    /// How a hotbar-anchored widget reacts to the offhand slot and hotbar attack indicator.
+    pub offhand_slot_behavior: OffhandSlotBehavior
+    /// Durability text display mode (`Bar`, `Numeric`, or `Percentage`).
+    pub durability_display: DurabilityDisplay
+    /// Show offhand durability text/warning and include offhand in break-sound checks.
+    pub off_hand_durability: bool
+    /// Show main-hand outlined durability text and include main hand in break-sound checks.
+    pub main_hand_durability: bool
+    /// Push vanilla bossbars down when anchored at `TopCenter`.
+    pub push_bossbars: bool
+    /// Push vanilla status effect icons down when anchored at `Top` + `Right`.
+    pub push_status_effect_icons: bool
+    /// Push vanilla subtitles up when anchored at `Bottom` + `Right`.
+    pub push_subtitles: bool
+    /// Reverse displayed armor slot order (`FEET..HEAD` instead of `HEAD..FEET`).
+    pub reversed: bool
+    /// Show vanilla empty-slot armor icons when empty slots are visible.
+    pub icons_shown: bool
+    /// Show the `8x8` warning icon for low-durability armor and offhand items.
+    pub warning_shown: bool
+    /// Play `ukus-armor-hud:armor_breaking` when a tracked item's damage changes while low.
+    pub play_break_sound: bool
+    /// Remaining durability point threshold for warnings (inclusive; `-1` disables).
+    pub min_durability_value: i32
+    /// Remaining durability fraction threshold in `[0.0, 1.0]` for warnings (inclusive).
+    pub min_durability_percentage: f64
+    /// Warning icon vertical bob amplitude in logical GUI pixels (`0` disables bobbing).
+    pub warning_bob_intensity: i32
+}
+
+/// Returns a `Config` initialized to exact upstream `ArmorHudConfig` `0.15.0+mc26.4` defaults.
+@budget(max_heap_allocs: 0)
+pub fn Config.defaults() -> Config {
+    Config {
+        enabled: true
+        anchor: .Hotbar
+        side: .Left
+        offset_x: 0i32
+        offset_y: 0i32
+        style: .Hotbar
+        orientation: .Horizontal
+        widget_shown: .NotEmpty
+        offhand_slot_behavior: .Adhere
+        durability_display: .Bar
+        off_hand_durability: true
+        main_hand_durability: false
+        push_bossbars: true
+        push_status_effect_icons: true
+        push_subtitles: true
+        reversed: false
+        icons_shown: true
+        warning_shown: true
+        play_break_sound: true
+        min_durability_value: DEFAULT_MIN_DURABILITY_VALUE
+        min_durability_percentage: DEFAULT_MIN_DURABILITY_PERCENTAGE
+        warning_bob_intensity: DEFAULT_WARNING_BOB_INTENSITY
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Returns `cfg` with all numeric fields clamped to safe, overflow-free bounds
+/// (non-finite `min_durability_percentage` reverts to `DEFAULT_MIN_DURABILITY_PERCENTAGE`).
+@budget(max_heap_allocs: 0)
+pub fn sanitize_config(cfg: Config) -> Config {
+    let pct: f64 = if !std.f64.is_finite(cfg.min_durability_percentage) {
+        DEFAULT_MIN_DURABILITY_PERCENTAGE
+    } else if cfg.min_durability_percentage <= 0.0f64 {
+        0.0f64
+    } else if cfg.min_durability_percentage >= 1.0f64 {
+        1.0f64
+    } else {
+        cfg.min_durability_percentage
+    }
+    Config {
+        enabled: cfg.enabled
+        anchor: cfg.anchor
+        side: cfg.side
+        offset_x: clamp_i32(cfg.offset_x, MIN_OFFSET, MAX_OFFSET)
+        offset_y: clamp_i32(cfg.offset_y, MIN_OFFSET, MAX_OFFSET)
+        style: cfg.style
+        orientation: cfg.orientation
+        widget_shown: cfg.widget_shown
+        offhand_slot_behavior: cfg.offhand_slot_behavior
+        durability_display: cfg.durability_display
+        off_hand_durability: cfg.off_hand_durability
+        main_hand_durability: cfg.main_hand_durability
+        push_bossbars: cfg.push_bossbars
+        push_status_effect_icons: cfg.push_status_effect_icons
+        push_subtitles: cfg.push_subtitles
+        reversed: cfg.reversed
+        icons_shown: cfg.icons_shown
+        warning_shown: cfg.warning_shown
+        play_break_sound: cfg.play_break_sound
+        min_durability_value: clamp_i32(cfg.min_durability_value, MIN_DURABILITY_VALUE_LO, MIN_DURABILITY_VALUE_HI)
+        min_durability_percentage: pct
+        warning_bob_intensity: clamp_i32(cfg.warning_bob_intensity, MIN_BOB_INTENSITY, MAX_BOB_INTENSITY)
+    }
+}
+
+/// Returns `true` when `cfg` matches `Config.defaults()` (within `1e-6` on percentage).
+@budget(max_heap_allocs: 0)
+pub fn config_is_default(cfg: Config) -> bool {
+    let d: Config = Config.defaults()
+    cfg.enabled == d.enabled
+        && cfg.anchor == d.anchor
+        && cfg.side == d.side
+        && cfg.offset_x == d.offset_x
+        && cfg.offset_y == d.offset_y
+        && cfg.style == d.style
+        && cfg.orientation == d.orientation
+        && cfg.widget_shown == d.widget_shown
+        && cfg.offhand_slot_behavior == d.offhand_slot_behavior
+        && cfg.durability_display == d.durability_display
+        && cfg.off_hand_durability == d.off_hand_durability
+        && cfg.main_hand_durability == d.main_hand_durability
+        && cfg.push_bossbars == d.push_bossbars
+        && cfg.push_status_effect_icons == d.push_status_effect_icons
+        && cfg.push_subtitles == d.push_subtitles
+        && cfg.reversed == d.reversed
+        && cfg.icons_shown == d.icons_shown
+        && cfg.warning_shown == d.warning_shown
+        && cfg.play_break_sound == d.play_break_sound
+        && cfg.min_durability_value == d.min_durability_value
+        && cfg.warning_bob_intensity == d.warning_bob_intensity
+        && std.f64.is_finite(cfg.min_durability_percentage)
+        && std.f64.abs(cfg.min_durability_percentage - d.min_durability_percentage) <= 0.000001f64
+}
+
+/// Parses a boolean config string (`true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`,
+/// ASCII case-insensitive, trimmed), returning `fallback` on invalid input.
+pub fn parse_bool_cfg(raw: str, fallback: bool) -> bool {
+    let t: str = raw.trim()
+    if ascii_eq_ignore_case(t, "true") || t == "1" || ascii_eq_ignore_case(t, "yes") || ascii_eq_ignore_case(t, "on") {
+        true
+    } else if ascii_eq_ignore_case(t, "false") || t == "0" || ascii_eq_ignore_case(t, "no") || ascii_eq_ignore_case(t, "off") {
+        false
+    } else {
+        fallback
+    }
+}
+
+/// Parses a strict signed 32-bit decimal integer (matching upstream `ArmorHudConfigScreen.getInt`),
+/// returning `.None` on empty, oversized, malformed, or out-of-`i32`-range input.
+pub fn try_parse_i32(raw: str) -> Option<i32> {
+    let t: str = raw.trim()
+    if t.len() == 0u64 || t.len() > 16u64 {
+        return .None
+    }
+    let parsed: Option<i64> = try {
+        .Some(std.num.parse_i64(t)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    let .Some(v) = parsed else {
+        return .None
+    }
+    if v < -2_147_483_648i64 || v > 2_147_483_647i64 {
+        .None
+    } else {
+        .Some(v.to_i32())
+    }
+}
+
+/// Parses an integer config string clamped to `[lo, hi]`, returning `fallback` on invalid input.
+pub fn parse_i32_cfg(raw: str, fallback: i32, lo: i32, hi: i32) -> i32 {
+    match try_parse_i32(raw) {
+        .Some(v) => clamp_i32(v, lo, hi),
+        .None => clamp_i32(fallback, lo, hi),
+    }
+}
+
+/// Parses a fraction config string in `[0.0, 1.0]`, rejecting malformed, `NaN`, or infinite
+/// values (returning `fallback`) and clamping finite values into `[0.0, 1.0]`.
+pub fn parse_percent_cfg(raw: str, fallback: f64) -> f64 {
+    let t: str = raw.trim()
+    if t.len() == 0u64 || t.len() > 64u64 {
+        return fallback
+    }
+    let parsed: Option<f64> = try {
+        .Some(std.num.parse_f64(t)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    let .Some(v) = parsed else {
+        return fallback
+    }
+    if !std.f64.is_finite(v) {
+        fallback
+    } else if v <= 0.0f64 {
+        0.0f64
+    } else if v >= 1.0f64 {
+        1.0f64
+    } else {
+        v
+    }
+}
+
+/// Formats `v` as `"true"` or `"false"`.
+@budget(max_heap_allocs: 0)
+pub fn format_bool_cfg(v: bool) -> str {
+    if v { "true" } else { "false" }
+}
+
+/// Formats a signed 32-bit integer as decimal text.
+pub fn format_i32_cfg(v: i32) -> str {
+    let out: str = ""
+    std.text.push_i64(mut out, v.to_i64())
+    out
+}
+
+/// Formats a fraction in `[0.0, 1.0]` with up to 4 decimal places (at least 1, trailing zeros trimmed).
+pub fn format_percent_cfg(v: f64) -> str {
+    let safe: f64 = if !std.f64.is_finite(v) {
+        DEFAULT_MIN_DURABILITY_PERCENTAGE
+    } else if v <= 0.0f64 {
+        0.0f64
+    } else if v >= 1.0f64 {
+        1.0f64
+    } else {
+        v
+    }
+    let scaled: u64 = std.f64.floor(safe * 10000.0f64 + 0.5f64).to_u64()
+    let clamped: u64 = if scaled > 10000u64 { 10000u64 } else { scaled }
+    let whole: u64 = clamped / 10000u64
+    let frac: u64 = clamped % 10000u64
+    let d0: u64 = frac / 1000u64
+    let d1: u64 = (frac / 100u64) % 10u64
+    let d2: u64 = (frac / 10u64) % 10u64
+    let d3: u64 = frac % 10u64
+    let out: str = ""
+    std.text.push_u64(mut out, whole)
+    out.push(".")
+    std.text.push_u64(mut out, d0)
+    if d1 != 0u64 || d2 != 0u64 || d3 != 0u64 {
+        std.text.push_u64(mut out, d1)
+    }
+    if d2 != 0u64 || d3 != 0u64 {
+        std.text.push_u64(mut out, d2)
+    }
+    if d3 != 0u64 {
+        std.text.push_u64(mut out, d3)
+    }
+    out
+}
+
+/// Formats a fraction in `[0.0, 1.0]` as a rounded integer percentage label (for example `"10%"`).
+pub fn format_percent_label(v: f64) -> str {
+    let safe: f64 = if !std.f64.is_finite(v) {
+        DEFAULT_MIN_DURABILITY_PERCENTAGE
+    } else if v <= 0.0f64 {
+        0.0f64
+    } else if v >= 1.0f64 {
+        1.0f64
+    } else {
+        v
+    }
+    let pct: u64 = std.f64.floor(safe * 100.0f64 + 0.5f64).to_u64()
+    let clamped: u64 = if pct > 100u64 { 100u64 } else { pct }
+    let out: str = ""
+    std.text.push_u64(mut out, clamped)
+    out.push("%")
+    out
+}
+
+/// Reads a boolean host-published runtime flag (such as `"hud.hidden"` or `"ui.mc_pause_screen"`).
+pub fn read_host_flag(key: str) -> bool needs { marrow.Core } {
+    parse_bool_cfg(marrow.Core.cfg_get_str(key, "0"), false)
+}
+
+/// Loads all 22 options from `config/ukusarmorhud.bcfg` via `marrow.Save.cfg_get`,
+/// falling back cleanly to upstream defaults for missing or malformed entries.
+pub fn load_config() -> Config needs { marrow.Save } {
+    let d: Config = Config.defaults()
+    let cfg: Config = Config {
+        enabled: parse_bool_cfg(marrow.Save.cfg_get(CFG_ENABLED, "true"), d.enabled)
+        anchor: parse_anchor_cfg(marrow.Save.cfg_get(CFG_ANCHOR, "hotbar"), d.anchor)
+        side: parse_side_cfg(marrow.Save.cfg_get(CFG_SIDE, "left"), d.side)
+        offset_x: parse_i32_cfg(marrow.Save.cfg_get(CFG_OFFSET_X, "0"), d.offset_x, MIN_OFFSET, MAX_OFFSET)
+        offset_y: parse_i32_cfg(marrow.Save.cfg_get(CFG_OFFSET_Y, "0"), d.offset_y, MIN_OFFSET, MAX_OFFSET)
+        style: parse_style_cfg(marrow.Save.cfg_get(CFG_STYLE, "hotbar"), d.style)
+        orientation: parse_orientation_cfg(marrow.Save.cfg_get(CFG_ORIENTATION, "horizontal"), d.orientation)
+        widget_shown: parse_widget_shown_cfg(marrow.Save.cfg_get(CFG_WIDGET_SHOWN, "not_empty"), d.widget_shown)
+        offhand_slot_behavior: parse_offhand_behavior_cfg(marrow.Save.cfg_get(CFG_OFFHAND_SLOT_BEHAVIOR, "adhere"), d.offhand_slot_behavior)
+        durability_display: parse_durability_display_cfg(marrow.Save.cfg_get(CFG_DURABILITY_DISPLAY, "bar"), d.durability_display)
+        off_hand_durability: parse_bool_cfg(marrow.Save.cfg_get(CFG_OFF_HAND_DURABILITY, "true"), d.off_hand_durability)
+        main_hand_durability: parse_bool_cfg(marrow.Save.cfg_get(CFG_MAIN_HAND_DURABILITY, "false"), d.main_hand_durability)
+        push_bossbars: parse_bool_cfg(marrow.Save.cfg_get(CFG_PUSH_BOSSBARS, "true"), d.push_bossbars)
+        push_status_effect_icons: parse_bool_cfg(marrow.Save.cfg_get(CFG_PUSH_STATUS_EFFECT_ICONS, "true"), d.push_status_effect_icons)
+        push_subtitles: parse_bool_cfg(marrow.Save.cfg_get(CFG_PUSH_SUBTITLES, "true"), d.push_subtitles)
+        reversed: parse_bool_cfg(marrow.Save.cfg_get(CFG_REVERSED, "false"), d.reversed)
+        icons_shown: parse_bool_cfg(marrow.Save.cfg_get(CFG_ICONS_SHOWN, "true"), d.icons_shown)
+        warning_shown: parse_bool_cfg(marrow.Save.cfg_get(CFG_WARNING_SHOWN, "true"), d.warning_shown)
+        play_break_sound: parse_bool_cfg(marrow.Save.cfg_get(CFG_PLAY_BREAK_SOUND, "true"), d.play_break_sound)
+        min_durability_value: parse_i32_cfg(marrow.Save.cfg_get(CFG_MIN_DURABILITY_VALUE, "20"), d.min_durability_value, MIN_DURABILITY_VALUE_LO, MIN_DURABILITY_VALUE_HI)
+        min_durability_percentage: parse_percent_cfg(marrow.Save.cfg_get(CFG_MIN_DURABILITY_PERCENTAGE, "0.1"), d.min_durability_percentage)
+        warning_bob_intensity: parse_i32_cfg(marrow.Save.cfg_get(CFG_WARNING_BOB_INTENSITY, "3"), d.warning_bob_intensity, MIN_BOB_INTENSITY, MAX_BOB_INTENSITY)
+    }
+    sanitize_config(cfg)
+}
+
+/// Persists all 22 sanitized options to `config/ukusarmorhud.bcfg` via `marrow.Save.cfg_set`.
+pub fn save_config(cfg: Config) needs { marrow.Save } {
+    let s: Config = sanitize_config(cfg)
+    marrow.Save.cfg_set(CFG_ENABLED, format_bool_cfg(s.enabled))
+    marrow.Save.cfg_set(CFG_ANCHOR, s.anchor.to_cfg_str())
+    marrow.Save.cfg_set(CFG_SIDE, s.side.to_cfg_str())
+    marrow.Save.cfg_set(CFG_OFFSET_X, format_i32_cfg(s.offset_x))
+    marrow.Save.cfg_set(CFG_OFFSET_Y, format_i32_cfg(s.offset_y))
+    marrow.Save.cfg_set(CFG_STYLE, s.style.to_cfg_str())
+    marrow.Save.cfg_set(CFG_ORIENTATION, s.orientation.to_cfg_str())
+    marrow.Save.cfg_set(CFG_WIDGET_SHOWN, s.widget_shown.to_cfg_str())
+    marrow.Save.cfg_set(CFG_OFFHAND_SLOT_BEHAVIOR, s.offhand_slot_behavior.to_cfg_str())
+    marrow.Save.cfg_set(CFG_DURABILITY_DISPLAY, s.durability_display.to_cfg_str())
+    marrow.Save.cfg_set(CFG_OFF_HAND_DURABILITY, format_bool_cfg(s.off_hand_durability))
+    marrow.Save.cfg_set(CFG_MAIN_HAND_DURABILITY, format_bool_cfg(s.main_hand_durability))
+    marrow.Save.cfg_set(CFG_PUSH_BOSSBARS, format_bool_cfg(s.push_bossbars))
+    marrow.Save.cfg_set(CFG_PUSH_STATUS_EFFECT_ICONS, format_bool_cfg(s.push_status_effect_icons))
+    marrow.Save.cfg_set(CFG_PUSH_SUBTITLES, format_bool_cfg(s.push_subtitles))
+    marrow.Save.cfg_set(CFG_REVERSED, format_bool_cfg(s.reversed))
+    marrow.Save.cfg_set(CFG_ICONS_SHOWN, format_bool_cfg(s.icons_shown))
+    marrow.Save.cfg_set(CFG_WARNING_SHOWN, format_bool_cfg(s.warning_shown))
+    marrow.Save.cfg_set(CFG_PLAY_BREAK_SOUND, format_bool_cfg(s.play_break_sound))
+    marrow.Save.cfg_set(CFG_MIN_DURABILITY_VALUE, format_i32_cfg(s.min_durability_value))
+    marrow.Save.cfg_set(CFG_MIN_DURABILITY_PERCENTAGE, format_percent_cfg(s.min_durability_percentage))
+    marrow.Save.cfg_set(CFG_WARNING_BOB_INTENSITY, format_i32_cfg(s.warning_bob_intensity))
+}

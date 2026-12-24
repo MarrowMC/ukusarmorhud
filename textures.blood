@@ -1,0 +1,107 @@
+namespace ukusarmorhud
+
+// Canonical texture and GUI sprite identifiers matching upstream `ArmorHudRenderer`
+// and Minecraft 26.4.1 `Hud` / `InventoryMenu`.
+//
+// Zero Mojang pixels are bundled in this repository. Vanilla hotbar and empty
+// armor-slot sprites are referenced strictly by their `minecraft` namespace paths
+// so Marrow resolves them from the player's own Minecraft installation and
+// active resource packs.
+
+/// Upstream 8x8 low-durability warning icon identifier (`assets/ukus-armor-hud/warn.png`).
+pub const WARNING_TEXTURE_ID: str = "ukus-armor-hud:warn.png"
+
+/// Upstream 8x8 low-durability warning icon VFS path.
+pub const WARNING_TEXTURE_VFS_PATH: str = "assets/ukus-armor-hud/warn.png"
+
+/// Vanilla hotbar GUI sprite texture path (`182x22`, `Hud.HOTBAR_SPRITE`).
+pub const HOTBAR_SPRITE_PATH: str = "minecraft:textures/gui/sprites/hud/hotbar.png"
+
+/// Vanilla hotbar GUI sprite width in texels.
+pub const HOTBAR_SPRITE_W: i32 = 182i32
+
+/// Vanilla hotbar GUI sprite height in texels.
+pub const HOTBAR_SPRITE_H: i32 = 22i32
+
+/// Vanilla left-offhand hotbar GUI sprite texture path (`29x24`, `Hud.HOTBAR_OFFHAND_LEFT_SPRITE`).
+pub const HOTBAR_OFFHAND_LEFT_SPRITE_PATH: str = "minecraft:textures/gui/sprites/hud/hotbar_offhand_left.png"
+
+/// Vanilla left-offhand hotbar GUI sprite width in texels.
+pub const HOTBAR_OFFHAND_LEFT_SPRITE_W: i32 = 29i32
+
+/// Vanilla left-offhand hotbar GUI sprite height in texels.
+pub const HOTBAR_OFFHAND_LEFT_SPRITE_H: i32 = 24i32
+
+/// Vanilla empty helmet slot GUI sprite texture path (`16x16`).
+pub const EMPTY_SLOT_HELMET_PATH: str = "minecraft:textures/gui/sprites/container/slot/helmet.png"
+
+/// Vanilla empty chestplate slot GUI sprite texture path (`16x16`).
+pub const EMPTY_SLOT_CHESTPLATE_PATH: str = "minecraft:textures/gui/sprites/container/slot/chestplate.png"
+
+/// Vanilla empty leggings slot GUI sprite texture path (`16x16`).
+pub const EMPTY_SLOT_LEGGINGS_PATH: str = "minecraft:textures/gui/sprites/container/slot/leggings.png"
+
+/// Vanilla empty boots slot GUI sprite texture path (`16x16`).
+pub const EMPTY_SLOT_BOOTS_PATH: str = "minecraft:textures/gui/sprites/container/slot/boots.png"
+
+/// One planned sprite sub-rectangle blit for slot chrome.
+@derive(Copy, Eq)
+pub struct SpriteBlit {
+    /// `prim.id_hash_full` sprite key (for `HOTBAR_SPRITE_PATH` or `HOTBAR_OFFHAND_LEFT_SPRITE_PATH`).
+    pub sprite_key: u64
+    /// Source sub-rectangle in texels `(u, v, w, h)`.
+    pub src: Rect2i
+    /// Destination rectangle in logical GUI pixels (already translated to screen space).
+    pub dst: Rect2i
+    /// `true` when the source sub-rectangle must be rotated 90 degrees clockwise
+    /// (matching upstream `pose().rotate(Mth.HALF_PI).translate(0, -SIZE)` for `VERTICAL`).
+    pub rot90_cw: bool
+}
+
+/// Returns a zeroed `SpriteBlit`.
+@budget(max_heap_allocs: 0)
+pub fn sprite_blit_empty() -> SpriteBlit {
+    let z: Rect2i = Rect2i { x: 0i32, y: 0i32, width: 0i32, height: 0i32 }
+    SpriteBlit {
+        sprite_key: 0u64
+        src: z
+        dst: z
+        rot90_cw: false
+    }
+}
+
+/// Returns the `Ui.sprite` lookup key for `ukus-armor-hud:warn.png`.
+@budget(max_heap_allocs: 0)
+pub fn warning_sprite_key() -> u64 {
+    prim.id_hash_full(WARNING_TEXTURE_ID)
+}
+
+/// Returns the `Ui.sprite` lookup key for `minecraft:textures/gui/sprites/hud/hotbar.png`.
+@budget(max_heap_allocs: 0)
+pub fn hotbar_sprite_key() -> u64 {
+    prim.id_hash_full(HOTBAR_SPRITE_PATH)
+}
+
+/// Returns the `Ui.sprite` lookup key for `minecraft:textures/gui/sprites/hud/hotbar_offhand_left.png`.
+@budget(max_heap_allocs: 0)
+pub fn hotbar_offhand_left_sprite_key() -> u64 {
+    prim.id_hash_full(HOTBAR_OFFHAND_LEFT_SPRITE_PATH)
+}
+
+/// Returns the vanilla empty-slot sprite texture path for `InventoryMenu.SLOT_IDS[slot_idx]`
+/// (`0 = helmet`, `1 = chestplate`, `2 = leggings`, `3 = boots`).
+@budget(max_heap_allocs: 0)
+pub fn empty_armor_slot_sprite_path(slot_idx: u64) -> str {
+    match slot_idx {
+        0u64 => EMPTY_SLOT_HELMET_PATH,
+        1u64 => EMPTY_SLOT_CHESTPLATE_PATH,
+        2u64 => EMPTY_SLOT_LEGGINGS_PATH,
+        _ => EMPTY_SLOT_BOOTS_PATH,
+    }
+}
+
+/// Returns the `Ui.sprite` lookup key for `InventoryMenu.SLOT_IDS[slot_idx]`.
+@budget(max_heap_allocs: 0)
+pub fn empty_armor_slot_sprite_key(slot_idx: u64) -> u64 {
+    prim.id_hash_full(empty_armor_slot_sprite_path(slot_idx))
+}

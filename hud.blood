@@ -1,0 +1,343 @@
+namespace ukusarmorhud
+
+// 2D HUD renderer matching upstream `ru.berdinskiybear.armorhud.ArmorHudRenderer`
+// (`drawArmorHud` and `renderMainAndOffhand`).
+//
+// Core-first note (see `PARITY.md`):
+// - Zero Mojang sprites are bundled and zero silent fallback frames are drawn.
+// - Horizontal `HOTBAR`, `ROUNDED_CORNERS`, and `ROUNDED` slot chrome plus empty
+//   armor-slot icons call `marrow.Ui.sprite` with exact `minecraft:textures/gui/sprites/...`
+//   keys (returns `false` cleanly until `GAP-UAH-01` / `appleskin` `GAP-6` lands).
+// - Vertical (`rot90_cw`) slot-chrome blits are intentionally skipped rather than
+//   drawn squished/unrotated until `GAP-UAH-02` (90-degree sprite rotation) lands.
+// - Armor items (`Ui.item` with `meta_id` in `key`), durability bars, `NUMERIC` /
+//   `PERCENTAGE` text, 4-way outlined main-hand text, offhand text/warning, and
+//   the upstream `8x8` `ukus-armor-hud:warn.png` icon with bobbing are all wired live.
+
+/// Summary counts returned by `draw_armor_hud` for diagnostics and `SimHost` tests.
+@derive(Copy, Eq)
+pub struct HudDrawStats {
+    /// Number of visible armor slots processed (`0..=4`).
+    pub visible_slots: u32
+    /// Number of slot-chrome `Ui.sprite` blits accepted by the host.
+    pub chrome_blits_drawn: u32
+    /// Number of slot-chrome blits skipped because `rot90_cw` is not yet in `Ui.sprite`.
+    pub chrome_blits_skipped_rot: u32
+    /// Number of empty-slot icon `Ui.sprite` blits accepted by the host.
+    pub empty_icons_drawn: u32
+    /// Number of non-empty armor items emitted via `Ui.item`.
+    pub items_drawn: u32
+    /// Number of durability text labels emitted.
+    pub dura_labels_drawn: u32
+    /// Number of `warn.png` icons accepted by the host.
+    pub warnings_drawn: u32
+}
+
+/// Returns a zeroed `HudDrawStats`.
+@budget(max_heap_allocs: 0)
+pub fn HudDrawStats.zero() -> HudDrawStats {
+    HudDrawStats {
+        visible_slots: 0u32
+        chrome_blits_drawn: 0u32
+        chrome_blits_skipped_rot: 0u32
+        empty_icons_drawn: 0u32
+        items_drawn: 0u32
+        dura_labels_drawn: 0u32
+        warnings_drawn: 0u32
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn slot_item_node_id(i: u64) -> str {
+    match i {
+        0u64 => "ukusarmorhud.slot.0",
+        1u64 => "ukusarmorhud.slot.1",
+        2u64 => "ukusarmorhud.slot.2",
+        _ => "ukusarmorhud.slot.3",
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn slot_dura_node_id(i: u64) -> str {
+    match i {
+        0u64 => "ukusarmorhud.dura.0",
+        1u64 => "ukusarmorhud.dura.1",
+        2u64 => "ukusarmorhud.dura.2",
+        _ => "ukusarmorhud.dura.3",
+    }
+}
+
+/// Measures plain ASCII/UTF-8 text width in integer logical GUI pixels on font page 0.
+pub fn measure_text_px(text: str) -> i32 needs { marrow.Ui } {
+    if text.len() == 0u64 {
+        return 0i32
+    }
+    let w: f32 = marrow.Ui.measure_text(text, 0u8, 1.0f32, 0u8)
+    if !std.f32.is_finite(w) || w <= 0.0f32 {
+        0i32
+    } else {
+        std.f32.floor(w + 0.5f32).to_i32()
+    }
+}
+
+/// Draws shadowed text horizontally centered on `center_x`, matching `GuiGraphicsExtractor.centeredText`.
+pub fn draw_centered_text(id: str, text: str, center_x: i32, y: i32, rgba: u32) needs { marrow.Ui } {
+    if text.len() == 0u64 {
+        return
+    }
+    let w: i32 = measure_text_px(text)
+    let tx: i32 = center_x - (w / 2i32)
+    marrow.Ui.glyph_run(id, text, tx.to_f32(), y.to_f32(), 0u8, 1.0f32, rgba, marrow.GLYPH_FLAG_SHADOW)
+}
+
+/// Draws text centered on `center_x` with a 4-way 1 px opaque black outline and no drop shadow,
+/// matching upstream `ArmorHudRenderer.renderMainAndOffhand` for the main-hand item.
+pub fn draw_outlined_centered_text(id: str, text: str, center_x: i32, y: i32, rgba: u32) needs { marrow.Ui } {
+    if text.len() == 0u64 {
+        return
+    }
+    let w: i32 = measure_text_px(text)
+    let tx: i32 = center_x - (w / 2i32)
+    let fx: f32 = tx.to_f32()
+    let fy: f32 = y.to_f32()
+    let no_node: u8 = marrow.GLYPH_FLAG_NO_NODE
+    marrow.Ui.glyph_run("", text, fx + 1.0f32, fy, 0u8, 1.0f32, RGBA_BLACK, no_node)
+    marrow.Ui.glyph_run("", text, fx - 1.0f32, fy, 0u8, 1.0f32, RGBA_BLACK, no_node)
+    marrow.Ui.glyph_run("", text, fx, fy + 1.0f32, 0u8, 1.0f32, RGBA_BLACK, no_node)
+    marrow.Ui.glyph_run("", text, fx, fy - 1.0f32, 0u8, 1.0f32, RGBA_BLACK, no_node)
+    marrow.Ui.glyph_run(id, text, fx, fy, 0u8, 1.0f32, rgba, 0u8)
+}
+
+/// Draws the `8x8` `ukus-armor-hud:warn.png` warning icon at `(x, y)`.
+pub fn draw_warning_icon(x: i32, y: i32) -> bool needs { marrow.Ui } {
+    let sz: f32 = WARNING_SIZE.to_f32()
+    let src: marrow.Rect = marrow.rect(0.0f32, 0.0f32, sz, sz)
+    let dst: marrow.Rect = marrow.rect(x.to_f32(), y.to_f32(), sz, sz)
+    marrow.Ui.sprite(warning_sprite_key(), src, dst, RGBA_WHITE)
+}
+
+/// Emits a `ChromeBlitPlan` through `marrow.Ui.sprite`, returning `(drawn, skipped_rotated)`.
+pub fn emit_slot_chrome(plan: ChromeBlitPlan, tint_rgba: u32) -> (u32, u32) needs { marrow.Ui } {
+    let drawn: u32 = 0u32
+    let skipped_rot: u32 = 0u32
+    let n: u64 = plan.len.to_u64()
+    let i: u64 = 0u64
+    while i < n && i < 4u64 {
+        let b: SpriteBlit = plan.blits[i]
+        if b.rot90_cw {
+            // Pending GAP-UAH-02: never emit an unrotated/squished sprite into a vertical rect.
+            skipped_rot += 1u32
+        } else if b.src.width > 0i32 && b.src.height > 0i32 && b.dst.width > 0i32 && b.dst.height > 0i32 {
+            if marrow.Ui.sprite(b.sprite_key, b.src.to_marrow_rect(), b.dst.to_marrow_rect(), tint_rgba) {
+                drawn += 1u32
+            }
+        }
+        i += 1u64
+    }
+    (drawn, skipped_rot)
+}
+
+/// Draws the armor HUD widget, matching upstream `ArmorHudRenderer.drawArmorHud`.
+/// Publishes the effective bounding box as a HUD exclusion region when `publish_exclusion` is `true`.
+pub fn draw_armor_hud(
+    cfg: Config,
+    env: HudEnv,
+    equip: PlayerEquipment,
+    mut rng: JavaRandom,
+    publish_exclusion: bool,
+) -> HudDrawStats needs { marrow.Ui } {
+    let stats: HudDrawStats = HudDrawStats.zero()
+    if !cfg.enabled || env.gui_w <= 0i32 || env.gui_h <= 0i32 {
+        return stats
+    }
+    let s: Config = sanitize_config(cfg)
+    let vis: VisibleArmor = collect_armor_items(s, equip)
+    if vis.len == 0u8 {
+        return stats
+    }
+    let .Some(rect) = compute_widget_rect(s, env, vis.len, equip.off_hand.empty) else {
+        return stats
+    }
+    stats.visible_slots = vis.len.to_u32()
+
+    if publish_exclusion {
+        if compute_effective_widget_rect(s, env, vis.len, equip.off_hand.empty) is .Some(eff) {
+            marrow.Ui.r#region("ukusarmorhud.widget", eff.to_marrow_rect(), true)
+        }
+    }
+
+    let tint: u32 = white_rgba_with_opacity(env.compat.hud_opacity)
+    let plan: ChromeBlitPlan = plan_slot_chrome(s.style, s.orientation, vis.len, rect)
+    let (cd, cs): (u32, u32) = emit_slot_chrome(plan, tint)
+    stats.chrome_blits_drawn = cd
+    stats.chrome_blits_skipped_rot = cs
+
+    let lh: i32 = if env.line_height > 0i32 { env.line_height } else { VANILLA_LINE_HEIGHT }
+    let extras_side: Side = compute_extras_side(s)
+    let n: u64 = vis.len.to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        let item: EquippedItem = vis.items[i]
+        let x: i32 = rect.x
+        let y: i32 = rect.y
+        if s.orientation == Orientation.Horizontal {
+            x += STEP * i.to_i32()
+        } else {
+            y += STEP * i.to_i32()
+        }
+
+        // Empty-slot placeholder icon (pending GAP-UAH-01 for vanilla GUI sprite loading).
+        if s.icons_shown && s.widget_shown.should_draw_empty_slots() && item.empty {
+            let orig_idx: u64 = vis.slot_indices[i].to_u64()
+            let src: marrow.Rect = marrow.rect(0.0f32, 0.0f32, SLOT_ITEM_SIZE.to_f32(), SLOT_ITEM_SIZE.to_f32())
+            let dst: marrow.Rect = marrow.rect(
+                (x + SLOT_ITEM_INSET).to_f32(),
+                (y + SLOT_ITEM_INSET).to_f32(),
+                SLOT_ITEM_SIZE.to_f32(),
+                SLOT_ITEM_SIZE.to_f32(),
+            )
+            if marrow.Ui.sprite(empty_armor_slot_sprite_key(orig_idx), src, dst, RGBA_WHITE) {
+                stats.empty_icons_drawn += 1u32
+            }
+        }
+
+        // Armor item icon (with interned `meta_id`, durability bar, count, and glint flag).
+        if !item.empty {
+            let item_r: marrow.Rect = marrow.rect(
+                (x + SLOT_ITEM_INSET).to_f32(),
+                (y + SLOT_ITEM_INSET).to_f32(),
+                SLOT_ITEM_SIZE.to_f32(),
+                SLOT_ITEM_SIZE.to_f32(),
+            )
+            marrow.Ui.item(slot_item_node_id(i), item.to_item_view(), item_r)
+            stats.items_drawn += 1u32
+        }
+
+        if s.anchor.is_top() && s.orientation == Orientation.Horizontal {
+            y += SIZE
+        } else if extras_side == Side.Right && s.orientation == Orientation.Vertical {
+            x += SIZE
+        }
+
+        if s.durability_display != DurabilityDisplay.Bar && item.is_damageable() {
+            let dura: str = format_durability_text(s.durability_display, item)
+            let col: u32 = durability_bar_color_rgba(item.damage, item.max_damage)
+            if s.orientation == Orientation.Horizontal {
+                if !s.anchor.is_top() {
+                    y -= lh
+                }
+                if dura.len() > 0u64 {
+                    draw_centered_text(slot_dura_node_id(i), dura, x + (SIZE / 2i32), y, col)
+                    stats.dura_labels_drawn += 1u32
+                }
+                if s.anchor.is_top() {
+                    y += lh
+                }
+            } else {
+                let tw: i32 = measure_text_px(dura) + 2i32
+                let ty: i32 = (SIZE - lh) / 2i32
+                if extras_side == Side.Left {
+                    x -= tw
+                }
+                if dura.len() > 0u64 {
+                    marrow.Ui.glyph_run(
+                        slot_dura_node_id(i),
+                        dura,
+                        (x + 1i32).to_f32(),
+                        (y + ty).to_f32(),
+                        0u8,
+                        1.0f32,
+                        col,
+                        marrow.GLYPH_FLAG_SHADOW,
+                    )
+                    stats.dura_labels_drawn += 1u32
+                }
+                if extras_side == Side.Right {
+                    x += tw
+                }
+            }
+        }
+
+        if s.warning_shown && should_show_warning(s, item) {
+            if s.warning_bob_intensity > 0i32 {
+                y += compute_warning_bob_offset(mut rng, s.warning_bob_intensity)
+            }
+            if s.orientation == Orientation.Horizontal {
+                if !s.anchor.is_top() {
+                    y -= WARNING_SIZE + 2i32
+                }
+                let wx: i32 = (SIZE - WARNING_SIZE) / 2i32
+                if draw_warning_icon(x + wx, y + 1i32) {
+                    stats.warnings_drawn += 1u32
+                }
+            } else {
+                if extras_side == Side.Left {
+                    x -= WARNING_SIZE + 2i32
+                }
+                let wy: i32 = (SIZE - WARNING_SIZE) / 2i32
+                if draw_warning_icon(x + 1i32, y + wy) {
+                    stats.warnings_drawn += 1u32
+                }
+            }
+        }
+
+        i += 1u64
+    }
+    stats
+}
+
+/// Draws offhand durability text/warning and main-hand outlined durability text
+/// independently of whether the armor widget is empty, matching upstream
+/// `ArmorHudRenderer.renderMainAndOffhand`. Returns `(labels_drawn, warnings_drawn)`.
+pub fn draw_main_and_offhand(
+    cfg: Config,
+    env: HudEnv,
+    equip: PlayerEquipment,
+    mut rng: JavaRandom,
+) -> (u32, u32) needs { marrow.Ui } {
+    if !cfg.enabled || env.gui_w <= 0i32 || env.gui_h <= 0i32 {
+        return (0u32, 0u32)
+    }
+    let s: Config = sanitize_config(cfg)
+    let lh: i32 = if env.line_height > 0i32 { env.line_height } else { VANILLA_LINE_HEIGHT }
+    let labels: u32 = 0u32
+    let warns: u32 = 0u32
+
+    let oh: EquippedItem = equip.off_hand
+    if oh.is_damageable() && s.off_hand_durability {
+        let (ox, oy0): (i32, i32) = compute_offhand_slot_pos(env.gui_w, env.gui_h, env.main_arm)
+        let oy: i32 = oy0
+        if s.durability_display != DurabilityDisplay.Bar {
+            let dura: str = format_durability_text(s.durability_display, oh)
+            oy -= lh
+            if dura.len() > 0u64 {
+                let col: u32 = durability_bar_color_rgba(oh.damage, oh.max_damage)
+                draw_centered_text("ukusarmorhud.dura.offhand", dura, ox + (SIZE / 2i32), oy, col)
+                labels += 1u32
+            }
+        }
+        if s.warning_shown && should_show_warning(s, oh) {
+            if s.warning_bob_intensity > 0i32 {
+                oy += compute_warning_bob_offset(mut rng, s.warning_bob_intensity)
+            }
+            oy -= WARNING_SIZE + 2i32
+            let wx: i32 = (SIZE - WARNING_SIZE) / 2i32
+            if draw_warning_icon(ox + wx, oy + 1i32) {
+                warns += 1u32
+            }
+        }
+    }
+
+    let mh: EquippedItem = equip.main_hand
+    if mh.is_damageable() && s.main_hand_durability && s.durability_display != DurabilityDisplay.Bar {
+        let dura: str = format_durability_text(s.durability_display, mh)
+        if dura.len() > 0u64 {
+            let (cx, my): (i32, i32) = compute_mainhand_text_anchor(env.gui_w, env.gui_h, equip.selected_slot)
+            let col: u32 = durability_bar_color_rgba(mh.damage, mh.max_damage)
+            draw_outlined_centered_text("ukusarmorhud.dura.mainhand", dura, cx, my, col)
+            labels += 1u32
+        }
+    }
+
+    (labels, warns)
+}

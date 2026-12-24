@@ -1,0 +1,87 @@
+namespace ukusarmorhud
+
+// Runtime-anchored mod state using SDK v3 `marrow.StateLease` over an 8-byte
+// `std.Box<LiveState>` wrapper so hook stack frames stay well under the
+// 128 KiB Windows JVM render-thread budget.
+
+/// Complete mutable runtime state for uku's Armor HUD (heap-allocated inside `StateAnchor`).
+pub struct LiveState {
+    /// Cached client configuration (loaded from `config/ukusarmorhud.bcfg`).
+    pub config: Config
+    /// `true` once `config` has been loaded from `marrow.Save`.
+    pub config_loaded: bool
+    /// Cached host `hud.hidden` (F1) flag.
+    pub hud_hidden: bool
+    /// Cached host `ui.mc_pause_screen` flag.
+    pub pause_screen_open: bool
+    /// `true` while a local player was present on the previous client tick (detects world exit).
+    pub in_world: bool
+    /// Monotonic client tick counter (used for warning bob until `GAP-UAH-04` exposes `Hud.getGuiTicks()`).
+    pub client_ticks: i32
+    /// Per-slot tracker for `ukus-armor-hud:armor_breaking`.
+    pub break_sound: BreakSoundTracker
+    /// Count of break-sound triggers detected this session (playback pending `GAP-UAH-06`).
+    pub break_sound_triggers: u64
+    /// Session-only in-game config screen state (never persisted).
+    pub config_screen: ConfigScreenState
+}
+
+/// 8-byte `std.hot` anchor holding a heap-boxed `LiveState`.
+pub struct StateAnchor {
+    /// Heap-allocated `LiveState`.
+    pub inner: std.Box<LiveState>
+}
+
+/// Allocates a fresh `LiveState` with upstream default config.
+pub fn LiveState.new() -> LiveState {
+    LiveState {
+        config: Config.defaults()
+        config_loaded: false
+        hud_hidden: false
+        pause_screen_open: false
+        in_world: false
+        client_ticks: 0i32
+        break_sound: BreakSoundTracker.new()
+        break_sound_triggers: 0u64
+        config_screen: ConfigScreenState.new()
+    }
+}
+
+/// Clears all transient per-world and session-only UI state while keeping `config`.
+pub fn LiveState.reset_session(mut st: LiveState) {
+    st.in_world = false
+    st.client_ticks = 0i32
+    st.break_sound.reset()
+    st.break_sound_triggers = 0u64
+    st.config_screen.reset()
+}
+
+/// Creates a new `StateAnchor` boxing a fresh `LiveState`.
+pub fn StateAnchor.new() -> StateAnchor {
+    StateAnchor { inner: std.Box.new<LiveState>(LiveState.new()) }
+}
+
+/// Claims the calling mod's `StateAnchor`, initializing it lazily if missing.
+pub fn claim_state() -> Option<marrow.StateLease<StateAnchor>> needs { marrow.Core } {
+    marrow.state_claim<StateAnchor>(|| StateAnchor.new())
+}
+
+/// Attempts to claim an already-initialized `StateAnchor` without allocating.
+pub fn try_claim_state() -> Option<marrow.StateLease<StateAnchor>> needs { marrow.Core } {
+    match marrow.state_try_claim<StateAnchor>() {
+        .Ready { lease } => .Some(move lease),
+        .Missing => .None,
+        .Busy => .None,
+    }
+}
+
+/// Releases a previously claimed `StateAnchor` lease.
+@budget(max_heap_allocs: 0)
+pub fn release_state(move lease: marrow.StateLease<StateAnchor>) {
+    marrow.state_release<StateAnchor>(move lease)
+}
+
+/// Drops the anchored `StateAnchor` and clears the mod's state slot handle.
+pub fn drop_state() needs { marrow.Core } {
+    marrow.state_drop<StateAnchor>()
+}

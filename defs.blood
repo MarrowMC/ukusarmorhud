@@ -1,0 +1,79 @@
+namespace ukusarmorhud
+
+// Declarative `MCNT` content registrations matching upstream `ArmorHudMod`:
+// - `TBL_SOUND`: `ukus-armor-hud:armor_breaking` (variable range, subtitle `armorhud.subtitle.armorBreaking`)
+// - `TBL_KEYBIND`: `ukus-armor-hud:toggle` (default unbound, category `ukus-armor-hud:key`, in-game context)
+
+/// Registry path for the low-durability warning sound event.
+pub const SOUND_ARMOR_BREAKING_PATH: str = "armor_breaking"
+
+/// Full namespaced identifier for the low-durability warning sound event.
+pub const SOUND_ARMOR_BREAKING_ID: str = "ukus-armor-hud:armor_breaking"
+
+/// Subtitle translation key declared in `assets/ukus-armor-hud/sounds.json`.
+pub const SOUND_ARMOR_BREAKING_SUBTITLE: str = "armorhud.subtitle.armorBreaking"
+
+/// Registry path for the HUD toggle keybind.
+pub const KEYBIND_TOGGLE_PATH: str = "toggle"
+
+/// Full namespaced identifier for the HUD toggle keybind.
+pub const KEYBIND_TOGGLE_ID: str = "ukus-armor-hud:toggle"
+
+/// Upstream `KeyMapping` translation key for the HUD toggle keybind.
+pub const KEYBIND_TOGGLE_LANG_KEY: str = "armorhud.keybind.toggle"
+
+/// Upstream actionbar confirmation message translation key when toggling the HUD.
+pub const KEYBIND_TOGGLE_MSG_KEY: str = "armorhud.keybind.toggle.msg"
+
+/// Upstream `KeyMapping.Category` identifier (`key.category.ukus-armor-hud.key`).
+pub const KEYBIND_CATEGORY_ID: str = "ukus-armor-hud:key"
+
+/// Upstream `KeyMapping.Category` translation key in `en_us.json`.
+pub const KEYBIND_CATEGORY_LANG_KEY: str = "key.category.ukus-armor-hud.key"
+
+/// Returns `xxh64("ukus-armor-hud:armor_breaking", 0)`.
+@budget(max_heap_allocs: 0)
+pub fn armor_breaking_sound_hash() -> u64 {
+    prim.id_hash_full(SOUND_ARMOR_BREAKING_ID)
+}
+
+/// Returns `xxh64("ukus-armor-hud:toggle", 0)`.
+@budget(max_heap_allocs: 0)
+pub fn toggle_keybind_hash() -> u64 {
+    prim.id_hash_full(KEYBIND_TOGGLE_ID)
+}
+
+/// Registers declarative `MCNT` sound and keybind entries harvested by `marrow fuse --compile`.
+pub fn register_content(mut pack: content.ContentPackBuilder) {
+    pack.add_sound(
+        RESOURCE_NS,
+        SOUND_ARMOR_BREAKING_PATH,
+        SOUND_ARMOR_BREAKING_SUBTITLE,
+        content.SoundDef {
+            id_hash: 0u64
+            name_off: 0u32
+            name_len: 0u32
+            subtitle_off: 0u32
+            subtitle_len: 0u32
+            volume: 1.0f32
+            pitch: 1.0f32
+            range: 0.0f32
+            flags: 0u32
+        },
+    )
+    pack.add_keybind(
+        RESOURCE_NS,
+        KEYBIND_TOGGLE_PATH,
+        KEYBIND_CATEGORY_ID,
+        content.KeybindDef {
+            id_hash: 0u64
+            name_off: 0u32
+            name_len: 0u32
+            category_off: 0u32
+            category_len: 0u32
+            default_key: 0u16
+            mod_mask: 0u16
+            context: content.KEYCTX_INGAME
+        },
+    )
+}

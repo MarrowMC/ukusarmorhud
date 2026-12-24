@@ -1,0 +1,407 @@
+namespace ukusarmorhud
+
+priv fn sim_vitals(mode: u8) -> marrow.PlayerVitals {
+    let v: marrow.PlayerVitals = marrow.player_vitals_empty()
+    v.health = 20.0f32
+    v.max_health = 20.0f32
+    v.food = 20u32
+    v.game_mode = mode
+    v
+}
+
+priv fn sim_put_item(
+    sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    slot: u16,
+    item_id: u32,
+    meta_id: u32,
+    damage: u32,
+    max_damage: u32,
+    flags: u32,
+    enchanted: bool,
+) {
+    // Matches live `rt_mirror_stack_to_handle`: `key.bits = item_hash`, `aux_val = meta_id`.
+    let rk: resource.ResourceKey = resource.key_from_bits(item_id.to_u64())
+    let sh: marrow.StackHandle = marrow.StackHandle { key: rk, amount: 1i64, aux_val: meta_id.to_u64() }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        if s.players.len() > 0u64 {
+            let si: u64 = slot.to_u64()
+            while s.players[0u64].inv.len() <= si {
+                s.players[0u64].inv.push(marrow.stack_handle_empty())
+            }
+            s.players[0u64].inv[si] = sh
+        }
+    })
+    let enchs: Vec<marrow.ItemEnchantment> = Vec.new<marrow.ItemEnchantment>()
+    if enchanted {
+        enchs.push(marrow.ItemEnchantment { hash: prim.id_hash_full("minecraft:protection"), level: 4u32 })
+    }
+    let empty_strs: [str; 0] = []
+    let det: marrow.SimItemDetails = marrow.sim_item_details_new(
+        1u32,
+        damage,
+        max_damage,
+        0u64,
+        flags,
+        "Armor",
+        "",
+        enchs.view_of(),
+        empty_strs,
+        "",
+        "",
+        empty_strs,
+    )
+    marrow.sim_set_player_item_details(sim, marrow.LOCAL_PLAYER_ID, slot, move det)
+}
+
+test "sim_config_all_22_options_roundtrip_and_corrupt_fallback" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer {
+        provide { marrow.SimHost(sim) } { on_shutdown() }
+        marrow.sim_close(move sim)
+    }
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        assert config_is_default(load_config())
+
+        let c1: Config = Config {
+            enabled: false
+            anchor: .VertCenter
+            side: .Right
+            offset_x: -12i32
+            offset_y: 25i32
+            style: .RoundedCorners
+            orientation: .Vertical
+            widget_shown: .DamagedPieces
+            offhand_slot_behavior: .AlwaysLeaveSpace
+            durability_display: .Percentage
+            off_hand_durability: false
+            main_hand_durability: true
+            push_bossbars: false
+            push_status_effect_icons: false
+            push_subtitles: false
+            reversed: true
+            icons_shown: false
+            warning_shown: false
+            play_break_sound: false
+            min_durability_value: 7i32
+            min_durability_percentage: 0.25f64
+            warning_bob_intensity: 0i32
+        }
+        save_config(c1)
+        on_config_reload()
+        let c2: Config = load_config()
+        assert !c2.enabled
+        assert c2.anchor == Anchor.VertCenter
+        assert c2.side == Side.Right
+        assert c2.offset_x == -12i32
+        assert c2.offset_y == 25i32
+        assert c2.style == Style.RoundedCorners
+        assert c2.orientation == Orientation.Vertical
+        assert c2.widget_shown == WidgetShown.DamagedPieces
+        assert c2.offhand_slot_behavior == OffhandSlotBehavior.AlwaysLeaveSpace
+        assert c2.durability_display == DurabilityDisplay.Percentage
+        assert !c2.off_hand_durability
+        assert c2.main_hand_durability
+        assert !c2.push_bossbars
+        assert !c2.push_status_effect_icons
+        assert !c2.push_subtitles
+        assert c2.reversed
+        assert !c2.icons_shown
+        assert !c2.warning_shown
+        assert !c2.play_break_sound
+        assert c2.min_durability_value == 7i32
+        assert std.f64.abs(c2.min_durability_percentage - 0.25f64) < 0.0001f64
+        assert c2.warning_bob_intensity == 0i32
+
+        // Corrupt values revert cleanly without trapping.
+        marrow.Save.cfg_set(CFG_ANCHOR, "invalid_anchor")
+        marrow.Save.cfg_set(CFG_OFFSET_X, "not_an_int")
+        marrow.Save.cfg_set(CFG_MIN_DURABILITY_PERCENTAGE, "NaN")
+        marrow.Save.cfg_set(CFG_WARNING_BOB_INTENSITY, "-99")
+        let c3: Config = load_config()
+        assert c3.anchor == Anchor.Hotbar
+        assert c3.offset_x == 0i32
+        assert std.f64.abs(c3.min_durability_percentage - 0.1f64) < 0.0001f64
+        assert c3.warning_bob_intensity == 0i32
+    }
+}
+
+test "sim_hud_renders_armor_hands_warnings_and_respects_suppression" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer {
+        provide { marrow.SimHost(sim) } { on_shutdown() }
+        marrow.sim_close(move sim)
+    }
+
+    let _eid: ai.EntityId = marrow.sim_add_player(sim, marrow.LOCAL_PLAYER_ID, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.viewport_w = 640i32
+        s.viewport_h = 360i32
+        s.local_player_vitals = .Some(sim_vitals(marrow.GAME_MODE_SURVIVAL))
+    })
+
+    // Helmet (fresh, enchanted), Elytra (low durability), Offhand shield (low), Main hand sword (slot 0, worn).
+    sim_put_item(sim, INV_SLOT_HEAD, 101u32, 0xAAu32, 0u32, 363u32, 0u32, true)
+    sim_put_item(sim, INV_SLOT_CHEST, 102u32, 0xBBu32, 425u32, 432u32, 0u32, false)
+    sim_put_item(sim, INV_SLOT_OFFHAND, 103u32, 0xCCu32, 330u32, 336u32, 0u32, false)
+    sim_put_item(sim, 0u16, 104u32, 0xDDu32, 50u32, 1561u32, 0u32, false)
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let cfg: Config = Config.defaults()
+        cfg.durability_display = .Numeric
+        cfg.main_hand_durability = true
+        cfg.warning_bob_intensity = 0i32
+        save_config(cfg)
+        on_config_reload()
+
+        on_client_tick()
+        on_hud_2d()
+    }
+
+    let (item_n, sprite_n, glyph_n, excl_n, first_glint, first_meta): (u64, u64, u64, u64, bool, u64) =
+        std.sync.Shared.with_mutex<marrow.SimState, (u64, u64, u64, u64, bool, u64)>(sim, |mut s: marrow.SimState| -> (u64, u64, u64, u64, bool, u64) {
+            let fg: bool = if s.item_draws.len() > 0u64 { s.item_draws[0u64].stack.glint } else { false }
+            let fm: u64 = if s.item_draws.len() > 0u64 { s.item_draws[0u64].stack.key & 0xFFFF_FFFFu64 } else { 0u64 }
+            (s.item_draws.len(), s.sprite_draws.len(), s.glyphs.len(), s.exclusions.len(), fg, fm)
+        })
+    assert item_n == 2u64
+    assert first_glint
+    assert first_meta == 0xAAu64
+    // 2 horizontal HOTBAR chrome blits + 1 elytra warn + 1 offhand warn = 4 sprites.
+    assert sprite_n == 4u64
+    // 2 armor labels + 1 offhand label + 5 main-hand glyph runs (4 outline + 1 fill) = 8.
+    assert glyph_n == 8u64
+    assert excl_n == 1u64
+
+    // Spectator suppresses rendering; Creative keeps rendering (matches upstream).
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.item_draws.clear()
+        s.sprite_draws.clear()
+        s.glyphs.clear()
+        s.local_player_vitals = .Some(sim_vitals(marrow.GAME_MODE_SPECTATOR))
+    })
+    provide { marrow.SimHost(sim) } { on_hud_2d() }
+    let spec_items: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut s: marrow.SimState| -> u64 { s.item_draws.len() })
+    assert spec_items == 0u64
+
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.local_player_vitals = .Some(sim_vitals(marrow.GAME_MODE_CREATIVE))
+    })
+    provide { marrow.SimHost(sim) } { on_hud_2d() }
+    let cr_items: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut s: marrow.SimState| -> u64 { s.item_draws.len() })
+    assert cr_items == 2u64
+
+    // Open vanilla screen suppresses POST_GUI overlay (pending GAP-UAH-03).
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.item_draws.clear()
+        s.gui_screen_open = true
+    })
+    provide { marrow.SimHost(sim) } { on_hud_2d() }
+    let scr_items: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut s: marrow.SimState| -> u64 { s.item_draws.len() })
+    assert scr_items == 0u64
+}
+
+test "sim_client_commands_two_step_escape_and_disconnect_reset" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer {
+        provide { marrow.SimHost(sim) } { on_shutdown() }
+        marrow.sim_close(move sim)
+    }
+
+    let _eid: ai.EntityId = marrow.sim_add_player(sim, marrow.LOCAL_PLAYER_ID, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.viewport_w = 640i32
+        s.viewport_h = 360i32
+        s.local_player_vitals = .Some(sim_vitals(marrow.GAME_MODE_SURVIVAL))
+        s.current_command_text = "armorhud toggle"
+        s.event_cancelled = false
+    })
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_client_command()
+        assert !load_config().enabled
+    }
+    let cancelled: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool { s.event_cancelled })
+    assert cancelled
+
+    // `/ukusarmorhud reset` restores enabled = true.
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.current_command_text = "ukusarmorhud reset"
+        s.event_cancelled = false
+    })
+    provide { marrow.SimHost(sim) } {
+        on_client_command()
+        assert config_is_default(load_config())
+    }
+
+    // `/armorhud` opens config screen after ChatScreen closes; render all 3 tabs cleanly.
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.current_command_text = "armorhud"
+        s.gui_screen_open = true
+    })
+    provide { marrow.SimHost(sim) } {
+        on_client_command()
+        on_client_tick()
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.gui_screen_open = false
+    })
+    provide { marrow.SimHost(sim) } {
+        on_client_tick()
+        on_hud_2d()
+        // Exercise Position and Warning tabs and simulate a focused text input.
+        if try_claim_state() is .Some(lease) {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+            assert sl[0u64].config_screen.open
+            sl[0u64].config_screen.active_tab = TAB_POSITION
+            release_state(move lease)
+        }
+        on_hud_2d()
+        if try_claim_state() is .Some(lease) {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+            sl[0u64].config_screen.active_tab = TAB_WARNING
+            release_state(move lease)
+        }
+        on_hud_2d()
+        if try_claim_state() is .Some(lease) {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+            sl[0u64].config_screen.any_input_focused = true
+            release_state(move lease)
+        }
+    }
+
+    // First Escape blurs input without closing; second Escape closes.
+    marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+    provide { marrow.SimHost(sim) } {
+        on_input()
+        if try_claim_state() is .Some(lease) {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+            assert sl[0u64].config_screen.open
+            assert !sl[0u64].config_screen.any_input_focused
+            release_state(move lease)
+        }
+        on_input()
+        if try_claim_state() is .Some(lease) {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+            assert !sl[0u64].config_screen.open
+            release_state(move lease)
+        }
+    }
+
+    // Disconnect (vitals -> None) resets an open config screen (no ghost screen).
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.current_command_text = "ukusarmorhud"
+        s.gui_screen_open = false
+    })
+    provide { marrow.SimHost(sim) } {
+        on_client_command()
+        on_client_tick()
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.local_player_vitals = .None
+    })
+    provide { marrow.SimHost(sim) } {
+        on_client_tick()
+        if try_claim_state() is .Some(lease) {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+            assert !sl[0u64].config_screen.open
+            assert !sl[0u64].in_world
+            release_state(move lease)
+        }
+    }
+}
+
+test "sim_empty_slots_vertical_skip_f1_pause_and_hands_without_armor" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer {
+        provide { marrow.SimHost(sim) } { on_shutdown() }
+        marrow.sim_close(move sim)
+    }
+
+    let _eid: ai.EntityId = marrow.sim_add_player(sim, marrow.LOCAL_PLAYER_ID, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.viewport_w = 640i32
+        s.viewport_h = 360i32
+        s.local_player_vitals = .Some(sim_vitals(marrow.GAME_MODE_SURVIVAL))
+    })
+
+    // 1. Always + reversed + vertical: 4 empty-slot icons in [boots, leggings, chestplate, helmet] order,
+    //    and 2 rotated HOTBAR chrome blits cleanly skipped (never drawn squished).
+    let cfg: Config = Config.defaults()
+    cfg.widget_shown = .Always
+    cfg.reversed = true
+    cfg.orientation = .Vertical
+    cfg.style = .Hotbar
+    let env: HudEnv = HudEnv.defaults(640i32, 360i32, 10i32)
+    let eq: PlayerEquipment = PlayerEquipment.empty()
+    let rng: JavaRandom = JavaRandom.from_hud_ticks(10i32)
+    let stats: HudDrawStats = provide { marrow.SimHost(sim) } {
+        draw_armor_hud(cfg, env, eq, mut rng, false)
+    }
+    assert stats.visible_slots == 4u32
+    assert stats.chrome_blits_drawn == 0u32
+    assert stats.chrome_blits_skipped_rot == 2u32
+    assert stats.empty_icons_drawn == 4u32
+    let (k0, k3): (u64, u64) = std.sync.Shared.with_mutex<marrow.SimState, (u64, u64)>(sim, |mut s: marrow.SimState| -> (u64, u64) {
+        (s.sprite_draws[0u64].sprite_key, s.sprite_draws[3u64].sprite_key)
+    })
+    assert k0 == empty_armor_slot_sprite_key(3u64)
+    assert k3 == empty_armor_slot_sprite_key(0u64)
+
+    // 2. Hands render independently when armor is empty (Percentage hides undamaged main hand).
+    sim_put_item(sim, INV_SLOT_OFFHAND, 200u32, 0u32, 330u32, 336u32, 0u32, false)
+    sim_put_item(sim, 0u16, 201u32, 0u32, 0u32, 250u32, 0u32, false)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.sprite_draws.clear()
+        s.glyphs.clear()
+        s.item_draws.clear()
+    })
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let hc: Config = Config.defaults()
+        hc.durability_display = .Percentage
+        hc.main_hand_durability = true
+        save_config(hc)
+        on_config_reload()
+        on_client_tick()
+        on_hud_2d()
+        if try_claim_state() is .Some(lease) {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+            assert sl[0u64].break_sound_triggers == 1u64
+            release_state(move lease)
+        }
+    }
+    let (hi, hs, hg): (u64, u64, u64) = std.sync.Shared.with_mutex<marrow.SimState, (u64, u64, u64)>(sim, |mut s: marrow.SimState| -> (u64, u64, u64) {
+        (s.item_draws.len(), s.sprite_draws.len(), s.glyphs.len())
+    })
+    assert hi == 0u64
+    assert hs == 1u64
+    assert hg == 1u64
+
+    // 3. F1 (`hud.hidden`) and `ui.mc_pause_screen` suppress rendering.
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.sprite_draws.clear()
+        s.glyphs.clear()
+        s.config.insert("hud.hidden", "1")
+    })
+    provide { marrow.SimHost(sim) } {
+        on_client_tick()
+        on_hud_2d()
+    }
+    let f1_s: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut s: marrow.SimState| -> u64 { s.sprite_draws.len() + s.glyphs.len() })
+    assert f1_s == 0u64
+
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.config.insert("hud.hidden", "0")
+        s.config.insert("ui.mc_pause_screen", "1")
+    })
+    provide { marrow.SimHost(sim) } {
+        on_client_tick()
+        on_hud_2d()
+    }
+    let ps_s: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut s: marrow.SimState| -> u64 { s.sprite_draws.len() + s.glyphs.len() })
+    assert ps_s == 0u64
+}

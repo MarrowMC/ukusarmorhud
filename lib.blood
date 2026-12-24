@@ -1,0 +1,365 @@
+namespace ukusarmorhud
+
+// Unofficial, clean-room Marrow port of uku3lig/armor-hud (MIT, originally
+// BerdinskiyBear/armor-hud) for standalone vanilla Minecraft 26.4.1.
+// Not made by, endorsed by, or affiliated with BerdinskiyBear, uku, or Mojang.
+
+/// Canonical Marrow mod identifier, Blood package name, and repository name.
+pub const MOD_ID: str = "ukusarmorhud"
+
+/// Exact upstream Minecraft resource namespace (`assets/ukus-armor-hud/`).
+pub const RESOURCE_NS: str = "ukus-armor-hud"
+
+/// Upstream GitHub repository ported by this package.
+pub const UPSTREAM_REPO: str = "uku3lig/armor-hud"
+
+/// Upstream branch pinned for this port.
+pub const UPSTREAM_BRANCH: str = "26.4"
+
+/// Upstream release tag and version at the pinned commit.
+pub const UPSTREAM_VERSION: str = "0.15.0+mc26.4"
+
+/// Pinned upstream Git commit SHA.
+pub const UPSTREAM_COMMIT: str = "800ab09ac6e295492f9d59a4527f8bcddfe21f80"
+
+/// Verified upstream SPDX license identifier (root `LICENSE` and `fabric.mod.json`).
+pub const UPSTREAM_LICENSE: str = "MIT"
+
+/// Target Minecraft Java Edition version.
+pub const TARGET_MC_VERSION: str = "26.4.1"
+
+/// Horizontal/vertical pitch between adjacent armor slots in logical GUI pixels.
+pub const STEP: i32 = 20i32
+
+/// Outer width and height of a single hotbar-style armor slot in logical GUI pixels.
+pub const SIZE: i32 = 22i32
+
+/// Horizontal distance from screen center to the inner edge of a hotbar-anchored widget.
+pub const HOTBAR_OFFSET: i32 = 98i32
+
+/// Extra horizontal offset reserved for the vanilla offhand slot (22 px slot + 7 px gap).
+pub const OFFHAND_OFFSET: i32 = 29i32
+
+/// Extra horizontal offset reserved for the vanilla hotbar attack indicator.
+pub const ATTACK_INDICATOR_OFFSET: i32 = 23i32
+
+/// Width and height of `ukus-armor-hud:warn.png` in logical GUI pixels.
+pub const WARNING_SIZE: i32 = 8i32
+
+/// Half-width of the 182 px vanilla hotbar in logical GUI pixels.
+pub const HOTBAR_HALF_WIDTH: i32 = 91i32
+
+/// Gap between the vanilla hotbar and the right-side offhand slot in logical GUI pixels.
+pub const OFFHAND_RIGHT_GAP: i32 = 7i32
+
+/// Inner item/icon inset from a 22x22 slot origin in logical GUI pixels.
+pub const SLOT_ITEM_INSET: i32 = 3i32
+
+/// Rendered item and empty-slot icon size in logical GUI pixels.
+pub const SLOT_ITEM_SIZE: i32 = 16i32
+
+/// Vanilla Minecraft `Font.lineHeight` in logical GUI pixels.
+pub const VANILLA_LINE_HEIGHT: i32 = 9i32
+
+/// Approximate bottom margin of vanilla `SubtitleOverlay` used by upstream `MixinSubtitleOverlay`.
+pub const SUBTITLE_BASE_MARGIN: i32 = 25i32
+
+/// `Inventory` slot index for `EquipmentSlot.FEET` (`36`).
+pub const INV_SLOT_FEET: u16 = 36u16
+
+/// `Inventory` slot index for `EquipmentSlot.LEGS` (`37`).
+pub const INV_SLOT_LEGS: u16 = 37u16
+
+/// `Inventory` slot index for `EquipmentSlot.CHEST` (`38`, includes elytra).
+pub const INV_SLOT_CHEST: u16 = 38u16
+
+/// `Inventory` slot index for `EquipmentSlot.HEAD` (`39`).
+pub const INV_SLOT_HEAD: u16 = 39u16
+
+/// `Inventory` slot index for `EquipmentSlot.OFFHAND` (`40`).
+pub const INV_SLOT_OFFHAND: u16 = 40u16
+
+/// Number of player armor slots in `InventoryMenu.SLOT_IDS` (`HEAD, CHEST, LEGS, FEET`).
+pub const ARMOR_SLOT_COUNT: u64 = 4u64
+
+/// Number of tracked equipment slots in upstream `ALL_SLOTS` (4 armor + main hand + offhand).
+pub const ALL_SLOT_COUNT: u64 = 6u64
+
+/// Index of `MAINHAND` inside `ALL_SLOTS`.
+pub const ALL_SLOT_MAINHAND: u64 = 4u64
+
+/// Index of `OFFHAND` inside `ALL_SLOTS`.
+pub const ALL_SLOT_OFFHAND: u64 = 5u64
+
+/// Opaque white in Marrow's canonical `0xRRGGBBAA` format.
+pub const RGBA_WHITE: u32 = 0xFFFF_FFFFu32
+
+/// Opaque black in Marrow's canonical `0xRRGGBBAA` format.
+pub const RGBA_BLACK: u32 = 0x0000_00FFu32
+
+/// Integer 2D rectangle in logical GUI pixels, matching Minecraft's `Rect2i`.
+@derive(Copy, Eq)
+pub struct Rect2i {
+    /// Left edge X coordinate in logical GUI pixels.
+    pub x: i32
+    /// Top edge Y coordinate in logical GUI pixels.
+    pub y: i32
+    /// Width in logical GUI pixels.
+    pub width: i32
+    /// Height in logical GUI pixels.
+    pub height: i32
+}
+
+/// Converts a `Rect2i` into a floating-point `marrow.Rect`.
+@budget(max_heap_allocs: 0)
+pub fn Rect2i.to_marrow_rect(r: Rect2i) -> marrow.Rect {
+    marrow.rect(r.x.to_f32(), r.y.to_f32(), r.width.to_f32(), r.height.to_f32())
+}
+
+/// Player dominant arm, matching `net.minecraft.world.entity.HumanoidArm`.
+@derive(Copy, Eq)
+pub enum HumanoidArm {
+    /// Left main hand (offhand draws to the right of the hotbar).
+    Left
+    /// Right main hand (vanilla default; offhand draws to the left of the hotbar).
+    Right
+}
+
+/// Vanilla attack indicator display mode, matching `net.minecraft.client.AttackIndicatorStatus`.
+@derive(Copy, Eq)
+pub enum AttackIndicatorStatus {
+    /// Attack indicator disabled.
+    Off
+    /// Attack indicator drawn below the crosshair (vanilla default).
+    Crosshair
+    /// Attack indicator drawn next to the hotbar on the main-arm side.
+    Hotbar
+}
+
+/// Optional HUD compatibility parameters matching upstream `ModCompat`.
+///
+/// Standalone Marrow uses `ModCompat.noop()` (`hud_opacity = 1.0`, `screen_safe_area = 0`).
+@derive(Copy, Eq)
+pub struct ModCompat {
+    /// Slot-chrome opacity multiplier in `[0.0, 1.0]`.
+    pub hud_opacity: f32
+    /// Bottom screen safe-area inset in logical GUI pixels.
+    pub screen_safe_area: i32
+}
+
+/// Returns the default `NoOpModCompat` values (`hud_opacity = 1.0`, `screen_safe_area = 0`).
+@budget(max_heap_allocs: 0)
+pub fn ModCompat.noop() -> ModCompat {
+    ModCompat {
+        hud_opacity: 1.0f32
+        screen_safe_area: 0i32
+    }
+}
+
+/// Returns the `Inventory` slot index for `InventoryMenu.SLOT_IDS[idx]`
+/// (`0 = HEAD (39)`, `1 = CHEST (38)`, `2 = LEGS (37)`, `3 = FEET (36)`).
+@budget(max_heap_allocs: 0)
+pub fn armor_inv_slot(idx: u64) -> u16 {
+    match idx {
+        0u64 => INV_SLOT_HEAD,
+        1u64 => INV_SLOT_CHEST,
+        2u64 => INV_SLOT_LEGS,
+        _ => INV_SLOT_FEET,
+    }
+}
+
+/// Converts a normalized channel in `[0.0, 1.0]` to `0..=255` via truncation after clamping.
+@budget(max_heap_allocs: 0)
+pub fn clamp_channel_u8(v: f32) -> u32 {
+    if !std.f32.is_finite(v) || v <= 0.0f32 {
+        return 0u32
+    }
+    if v >= 1.0f32 {
+        return 255u32
+    }
+    let scaled: f32 = std.f32.floor(v * 255.0f32)
+    if scaled <= 0.0f32 {
+        0u32
+    } else if scaled >= 255.0f32 {
+        255u32
+    } else {
+        scaled.to_u32()
+    }
+}
+
+/// Packs white with normalized `opacity` into Marrow's `0xRRGGBBAA` format,
+/// matching upstream `ARGB.white(hudOpacity)`.
+@budget(max_heap_allocs: 0)
+pub fn white_rgba_with_opacity(opacity: f32) -> u32 {
+    let a: u32 = if !std.f32.is_finite(opacity) {
+        255u32
+    } else {
+        clamp_channel_u8(opacity)
+    }
+    0xFFFF_FF00u32 | a
+}
+
+/// Converts HSV (`h`, `s`, `v` in `[0.0, 1.0]`) to opaque `0xRRGGBBFF`,
+/// matching Minecraft `26.4.1` `ARGB.opaque(Mth.hsvToRgb(h, s, v))`.
+@budget(max_heap_allocs: 0)
+pub fn hsv_to_rgba_opaque(h: f32, s: f32, v: f32) -> u32 {
+    if !std.f32.is_finite(h) || !std.f32.is_finite(s) || !std.f32.is_finite(v) {
+        return 0xFF00_00FFu32
+    }
+    let hc: f32 = if h < 0.0f32 { 0.0f32 } else if h > 1.0f32 { 1.0f32 } else { h }
+    let sc: f32 = if s < 0.0f32 { 0.0f32 } else if s > 1.0f32 { 1.0f32 } else { s }
+    let vc: f32 = if v < 0.0f32 { 0.0f32 } else if v > 1.0f32 { 1.0f32 } else { v }
+    let h6: f32 = hc * 6.0f32
+    let sector: i32 = std.f32.floor(h6).to_i32() % 6i32
+    let f: f32 = h6 - sector.to_f32()
+    let p: f32 = vc * (1.0f32 - sc)
+    let q: f32 = vc * (1.0f32 - f * sc)
+    let t: f32 = vc * (1.0f32 - (1.0f32 - f) * sc)
+    let (r, g, b): (f32, f32, f32) = match sector {
+        0i32 => (vc, t, p),
+        1i32 => (q, vc, p),
+        2i32 => (p, vc, t),
+        3i32 => (p, q, vc),
+        4i32 => (t, p, vc),
+        _ => (vc, p, q),
+    }
+    let ri: u32 = clamp_channel_u8(r)
+    let gi: u32 = clamp_channel_u8(g)
+    let bi: u32 = clamp_channel_u8(b)
+    (ri << 24u32) | (gi << 16u32) | (bi << 8u32) | 0xFFu32
+}
+
+/// Computes the opaque durability bar/text color (`0xRRGGBBFF`) matching
+/// Minecraft `26.4.1` `ARGB.opaque(Item.getBarColor(stack))`:
+/// `Mth.hsvToRgb(max(0.0, (max_damage - damage) / max_damage) / 3.0, 1.0, 1.0)`.
+@budget(max_heap_allocs: 0)
+pub fn durability_bar_color_rgba(damage: u32, max_damage: u32) -> u32 {
+    if max_damage == 0u32 {
+        return 0xFF00_00FFu32
+    }
+    let rem: f32 = if damage >= max_damage {
+        0.0f32
+    } else {
+        (max_damage.to_f32() - damage.to_f32()) / max_damage.to_f32()
+    }
+    let clamped: f32 = if rem < 0.0f32 { 0.0f32 } else if rem > 1.0f32 { 1.0f32 } else { rem }
+    hsv_to_rgba_opaque(clamped / 3.0f32, 1.0f32, 1.0f32)
+}
+
+/// Exact 48-bit LCG multiplier used by `java.util.Random` and `LegacyRandomSource`.
+priv const JAVA_RNG_MULT: u64 = 25214903917u64
+/// Exact 48-bit LCG increment used by `java.util.Random` and `LegacyRandomSource`.
+priv const JAVA_RNG_ADD: u64 = 11u64
+/// Exact 48-bit LCG modulus mask `(1 << 48) - 1`.
+priv const JAVA_RNG_MASK: u64 = 0x0000_FFFF_FFFF_FFFFu64
+
+/// Exact 48-bit linear congruential PRNG matching Minecraft's `LegacyRandomSource`.
+@derive(Copy, Eq)
+pub struct JavaRandom {
+    /// Internal 48-bit scrambled state.
+    priv seed: u64
+}
+
+/// Creates a `JavaRandom` seeded with `seed` (matching `new Random(seed)`).
+@budget(max_heap_allocs: 0)
+pub fn JavaRandom.from_seed(seed: i64) -> JavaRandom {
+    JavaRandom { seed: (i64_bits(seed) ^ JAVA_RNG_MULT) & JAVA_RNG_MASK }
+}
+
+/// Creates a `JavaRandom` seeded with `(long) (gui_ticks * 312871)` (32-bit wrapping multiply),
+/// matching `Hud.healthExtractionRandom.setSeed(this.tickCount * 312871L)`.
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+pub fn JavaRandom.from_hud_ticks(gui_ticks: i32) -> JavaRandom {
+    let prod: i32 = gui_ticks * 312871i32
+    JavaRandom.from_seed(prod.to_i64())
+}
+
+/// Advances the 48-bit LCG and returns the top `bits` (`1..=32`) as a `u32`.
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+pub fn JavaRandom.next_bits(mut rng: JavaRandom, bits: u32) -> u32 {
+    let b: u32 = if bits == 0u32 { 1u32 } else if bits > 32u32 { 32u32 } else { bits }
+    let next_seed: u64 = (rng.seed * JAVA_RNG_MULT + JAVA_RNG_ADD) & JAVA_RNG_MASK
+    rng.seed = next_seed
+    (next_seed >> (48u32 - b).to_u64()).to_u32()
+}
+
+/// Returns a uniformly distributed integer in `0..bound`, matching `BitRandomSource.nextInt(int)`.
+/// Returns `0` safely when `bound <= 1` (never traps on zero or negative bounds).
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+pub fn JavaRandom.next_int(mut rng: JavaRandom, bound: i32) -> i32 {
+    if bound <= 1i32 {
+        return 0i32
+    }
+    let bu: u32 = bound.to_u32()
+    if (bu & (bu - 1u32)) == 0u32 {
+        let r: u64 = rng.next_bits(31u32).to_u64()
+        return ((bu.to_u64() * r) >> 31u64).to_i32()
+    }
+    let m: i32 = bound - 1i32
+    let u: i32 = rng.next_bits(31u32).to_i32()
+    let r: i32 = u % bound
+    let guard: u32 = 0u32
+    while (u - r + m) < 0i32 && guard < 64u32 {
+        u = rng.next_bits(31u32).to_i32()
+        r = u % bound
+        guard += 1u32
+    }
+    r
+}
+
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+priv fn i64_bits(v: i64) -> u64 {
+    if v >= 0i64 {
+        v.to_u64()
+    } else {
+        let mag_minus_one: u64 = (-(v + 1i64)).to_u64()
+        ~mag_minus_one
+    }
+}
+
+/// Lowercases a single ASCII byte.
+@budget(max_heap_allocs: 0)
+pub fn ascii_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+/// Returns `true` when `a` and `b` are equal ignoring ASCII letter case.
+@budget(max_heap_allocs: 0)
+pub fn ascii_eq_ignore_case(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if ascii_lower(a.byte(i)) != ascii_lower(b.byte(i)) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Resolves a translation key through `marrow.Assets.localize`, returning
+/// `fallback` when the key is missing, empty, truncated, or invalid UTF-8.
+pub fn localize_or(key: str, fallback: str) -> str needs { marrow.Assets } {
+    let kh: u64 = prim.id_hash_full(key)
+    let buf: [u8; 256] = [0u8; 256]
+    let total: u32 = marrow.Assets.localize(kh, mut buf)
+    if total == 0u32 || total.to_u64() > buf.len() {
+        return fallback.clone()
+    }
+    let slice: [u8] = buf[0u64..total.to_u64()]
+    let decoded: Option<str> = try {
+        .Some(std.text.from_utf8_slice(slice)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    match decoded {
+        .Some(s) => if s.len() > 0u64 && s != key { s } else { fallback.clone() },
+        .None => fallback.clone(),
+    }
+}

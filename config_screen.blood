@@ -1,0 +1,765 @@
+namespace ukusarmorhud
+
+// Native Minecraft-styled 3-tab configuration screen matching upstream
+// `ru.berdinskiybear.armorhud.config.ArmorHudConfigScreen` (`Style`, `Position`,
+// `Warning`, covering all 22 `ArmorHudConfig` options).
+//
+// Built with `kit_vanilla` SDK widgets: sharp 0 px corners, tactile 9-slice
+// beveled dark-slate panel, physically fused top stone tabs, one recessed inset
+// well with flat rows, square beveled toggles, cycling enum buttons, single-line
+// integer text inputs (with two-step `Escape` and invalid-input 1 px red outline),
+// a notched percentage slider, and a chunky pixel scrollbar when the viewport is
+// compact. Opened via `/ukusarmorhud` or `/armorhud`.
+
+/// Local `MarrowScreen` identifier for the config screen (`"UA"`).
+pub const CONFIG_SCREEN_ID: u16 = 0x5541u16
+
+/// Ticks to wait after `/ukusarmorhud` or `/armorhud` for `ChatScreen` to close.
+pub const CONFIG_OPEN_MAX_WAIT_TICKS: u8 = 10u8
+
+/// Tab index: `Style` (9 options).
+pub const TAB_STYLE: u32 = 0u32
+/// Tab index: `Position` (8 options).
+pub const TAB_POSITION: u32 = 1u32
+/// Tab index: `Warning` (5 options).
+pub const TAB_WARNING: u32 = 2u32
+
+priv const CFG_BACKDROP_RGBA: u32 = 0x0000_0077u32
+priv const CFG_INVALID_BORDER_RGBA: u32 = 0xD941_41FFu32
+priv const CFG_PANEL_MAX_W: f32 = 328.0f32
+priv const CFG_PANEL_MAX_H: f32 = 236.0f32
+priv const CFG_TAB_H: f32 = 18.0f32
+priv const CFG_PAD: f32 = 8.0f32
+priv const CFG_HEADER_H: f32 = 20.0f32
+priv const CFG_FOOTER_H: f32 = 28.0f32
+priv const CFG_TOGGLE_ROW_H: f32 = 18.0f32
+priv const CFG_BTN_ROW_H: f32 = 20.0f32
+priv const CFG_INPUT_ROW_H: f32 = 20.0f32
+priv const CFG_SLIDER_ROW_H: f32 = 22.0f32
+priv const CFG_INPUT_W: f32 = 84.0f32
+priv const CFG_INPUT_H: f32 = 16.0f32
+priv const CFG_SCROLLBAR_W: f32 = 8.0f32
+priv const CFG_INT_MAX_BYTES: u32 = 12u32
+
+/// Session-only state for the in-game config screen (never persisted to disk).
+pub struct ConfigScreenState {
+    /// `true` while the config screen is open.
+    pub open: bool
+    /// `true` while waiting for `ChatScreen` to close after a client command.
+    pub pending_open: bool
+    /// Remaining ticks before discarding a stale `pending_open`.
+    pub pending_ticks: u8
+    /// `true` once the host has reflected `MarrowScreen` open.
+    pub host_seen_open: bool
+    /// Grace ticks while waiting for `Ui.open_local_screen` to reflect in `gui_screen_open`.
+    pub open_grace_ticks: u8
+    /// Active tab index (`TAB_STYLE`, `TAB_POSITION`, or `TAB_WARNING`).
+    pub active_tab: u32
+    /// Editable draft copy of `Config` (committed only on `Done`).
+    pub draft: Config
+    /// Vertical scroll offset inside the recessed options well.
+    pub scroll_y: f32
+    /// `true` when any of the 4 integer text inputs held focus on the last frame.
+    pub any_input_focused: bool
+    /// `true` when `Escape` was already consumed on the current frame to blur a text input.
+    pub escape_consumed: bool
+    /// Raw text buffer for `offsetX`.
+    pub offset_x_text: str
+    /// Raw text buffer for `offsetY`.
+    pub offset_y_text: str
+    /// Raw text buffer for `warningBobIntensity`.
+    pub bob_text: str
+    /// Raw text buffer for `minDurabilityValue`.
+    pub min_dura_text: str
+}
+
+/// Returns a closed `ConfigScreenState` initialized to default config text buffers.
+pub fn ConfigScreenState.new() -> ConfigScreenState {
+    ConfigScreenState {
+        open: false
+        pending_open: false
+        pending_ticks: 0u8
+        host_seen_open: false
+        open_grace_ticks: 0u8
+        active_tab: TAB_STYLE
+        draft: Config.defaults()
+        scroll_y: 0.0f32
+        any_input_focused: false
+        escape_consumed: false
+        offset_x_text: "0"
+        offset_y_text: "0"
+        bob_text: "3"
+        min_dura_text: "20"
+    }
+}
+
+/// Replaces `draft` and refreshes all 4 integer input text buffers from `cfg`.
+pub fn ConfigScreenState.sync_from_config(mut sc: ConfigScreenState, cfg: Config) {
+    let s: Config = sanitize_config(cfg)
+    sc.draft = s
+    sc.offset_x_text = format_i32_cfg(s.offset_x)
+    sc.offset_y_text = format_i32_cfg(s.offset_y)
+    sc.bob_text = format_i32_cfg(s.warning_bob_intensity)
+    sc.min_dura_text = format_i32_cfg(s.min_durability_value)
+}
+
+/// Marks the config screen open with a fresh draft copied from `cfg`.
+pub fn ConfigScreenState.begin_open(mut sc: ConfigScreenState, cfg: Config) {
+    sc.open = true
+    sc.pending_open = false
+    sc.pending_ticks = 0u8
+    sc.host_seen_open = false
+    sc.open_grace_ticks = 6u8
+    sc.scroll_y = 0.0f32
+    sc.any_input_focused = false
+    sc.escape_consumed = false
+    sc.sync_from_config(cfg)
+}
+
+/// Clears all session-only config screen state (prevents ghost screens on disconnect/shutdown).
+pub fn ConfigScreenState.reset(mut sc: ConfigScreenState) {
+    sc.open = false
+    sc.pending_open = false
+    sc.pending_ticks = 0u8
+    sc.host_seen_open = false
+    sc.open_grace_ticks = 0u8
+    sc.active_tab = TAB_STYLE
+    sc.scroll_y = 0.0f32
+    sc.any_input_focused = false
+    sc.escape_consumed = false
+    sc.sync_from_config(Config.defaults())
+}
+
+/// Outcome returned by `render_config_screen` for one frame.
+@derive(Copy, Eq)
+pub enum ConfigScreenAction {
+    /// Keep the screen open with the current draft.
+    None
+    /// Save `draft` to `config/ukusarmorhud.bcfg` and close the screen.
+    SaveAndClose
+    /// Discard `draft` and close the screen.
+    CancelAndClose
+}
+
+@budget(max_heap_allocs: 0)
+priv fn snap_i(v: f32) -> f32 {
+    std.f32.floor(v)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn point_in_rect(px: f32, py: f32, r: marrow.Rect) -> bool {
+    px >= r.x && py >= r.y && px < r.x + r.w && py < r.y + r.h
+}
+
+priv fn draw_border_1px(r: marrow.Rect, rgba: u32) needs { marrow.Ui } {
+    marrow.Ui.surface(
+        r,
+        marrow.SurfaceStyle {
+            mode: marrow.SURF_SOLID_RECT
+            rgba0: rgba
+            rgba1: 0u32
+            radius_px: 0u8
+            border_half_px: 2u8
+            uv: (0u16, 0u16, 0u16, 0u16)
+            aux: (0u8, 0u8, 0u8, 0u8)
+            flags: marrow.SURF_FLAG_BORDER_ONLY
+        },
+    )
+}
+
+/// Renders one labeled integer input row (matching upstream `TypedInputOption`).
+/// Updates `text` and, whenever `text` parses as a valid `i32`, updates `value` clamped to `[lo, hi]`.
+/// Returns `true` when the text box currently holds keyboard focus.
+priv fn render_int_input_row(
+    th: kit_vanilla.VanillaTheme,
+    id: str,
+    label_id: str,
+    label: str,
+    placeholder: str,
+    mut text: str,
+    mut value: i32,
+    lo: i32,
+    hi: i32,
+    row_r: marrow.Rect,
+) -> bool needs { marrow.Ui } {
+    let ly: f32 = snap_i(row_r.y + (row_r.h - 9.0f32) * 0.5f32)
+    kit_vanilla.mc_label_sdk(th, label_id, label, row_r.x + 2.0f32, ly)
+
+    let box_w: f32 = if row_r.w > 180.0f32 { CFG_INPUT_W } else { snap_i(row_r.w * 0.42f32) }
+    let box_r: marrow.Rect = marrow.rect(
+        snap_i(row_r.x + row_r.w - box_w),
+        snap_i(row_r.y + (row_r.h - CFG_INPUT_H) * 0.5f32),
+        box_w,
+        CFG_INPUT_H,
+    )
+    let res: marrow.InputResult = marrow.Ui.text_edit(
+        id,
+        text,
+        placeholder,
+        CFG_INT_MAX_BYTES,
+        box_r,
+        marrow.EDIT_FLAG_SELECT_ALL_ON_FOCUS,
+    )
+    if res.changed {
+        text = res.value.clone()
+        if try_parse_i32(text) is .Some(parsed) {
+            value = if parsed < lo { lo } else if parsed > hi { hi } else { parsed }
+        }
+    }
+    let valid: bool = match try_parse_i32(text) {
+        .Some(v) => v >= lo && v <= hi,
+        .None => false,
+    }
+    if !valid {
+        draw_border_1px(box_r, CFG_INVALID_BORDER_RGBA)
+    }
+    res.focused
+}
+
+priv fn tab_content_height(tab: u32) -> f32 {
+    if tab == TAB_STYLE {
+        // 5 toggles + 4 cycle buttons + top/bottom padding
+        5.0f32 * CFG_TOGGLE_ROW_H + 4.0f32 * CFG_BTN_ROW_H + 8.0f32
+    } else if tab == TAB_POSITION {
+        // 3 cycle buttons + 3 toggles + 2 integer inputs + top/bottom padding
+        3.0f32 * CFG_BTN_ROW_H + 3.0f32 * CFG_TOGGLE_ROW_H + 2.0f32 * CFG_INPUT_ROW_H + 8.0f32
+    } else {
+        // 2 toggles + 2 integer inputs + 1 slider + top/bottom padding
+        2.0f32 * CFG_TOGGLE_ROW_H + 2.0f32 * CFG_INPUT_ROW_H + CFG_SLIDER_ROW_H + 8.0f32
+    }
+}
+
+priv fn render_style_tab(
+    th: kit_vanilla.VanillaTheme,
+    mut screen: ConfigScreenState,
+    row_x: f32,
+    row_w: f32,
+    start_y: f32,
+    mx: f32,
+    my: f32,
+    in_list: bool,
+) -> (str, str) needs { marrow.Ui, marrow.Assets } {
+    let y: f32 = start_y
+    let tip_title: str = ""
+    let tip_body: str = ""
+
+    // 1. Enabled
+    let r_en: marrow.Rect = marrow.rect(row_x, y, row_w, CFG_TOGGLE_ROW_H)
+    let l_en: str = localize_or("armorhud.option.enabled", "Enabled")
+    screen.draft.enabled = kit_vanilla.mc_toggle_sdk(th, "ukusarmorhud.cfg.enabled", l_en, screen.draft.enabled, r_en)
+    if in_list && point_in_rect(mx, my, r_en) {
+        tip_title = l_en
+        tip_body = "Master switch for the armor HUD and hand durability."
+    }
+    y += CFG_TOGGLE_ROW_H
+
+    // 2. Style
+    let r_st: marrow.Rect = marrow.rect(row_x, y + 1.0f32, row_w, CFG_BTN_ROW_H - 2.0f32)
+    let l_st: str = localize_or("armorhud.option.style", "Style")
+    let st_opts: [str; 4] = [
+        localize_or("armorhud.option.hotbar", "Hotbar"),
+        localize_or("armorhud.option.roundedCorners", "Rounded Corners"),
+        localize_or("armorhud.option.rounded", "Rounded"),
+        localize_or("armorhud.option.none", "None"),
+    ]
+    let next_st: u32 = kit_vanilla.mc_cycle_button_sdk(th, "ukusarmorhud.cfg.style", l_st, st_opts, screen.draft.style.to_index(), r_st)
+    screen.draft.style = Style.from_index(next_st)
+    if in_list && point_in_rect(mx, my, r_st) {
+        tip_title = l_st
+        tip_body = "Slot frame drawn from vanilla hotbar and offhand sprites."
+    }
+    y += CFG_BTN_ROW_H
+
+    // 3. Show Widget (widgetShown)
+    let r_ws: marrow.Rect = marrow.rect(row_x, y + 1.0f32, row_w, CFG_BTN_ROW_H - 2.0f32)
+    let l_ws: str = localize_or("armorhud.option.widgetShown", "Show Widget")
+    let ws_opts: [str; 4] = [
+        localize_or("armorhud.option.always", "Always"),
+        localize_or("armorhud.option.ifAnyPresent", "If Any Present"),
+        localize_or("armorhud.option.notEmpty", "Not Empty"),
+        localize_or("armorhud.option.damagedPieces", "Damaged Pieces"),
+    ]
+    let next_ws: u32 = kit_vanilla.mc_cycle_button_sdk(th, "ukusarmorhud.cfg.widgetShown", l_ws, ws_opts, screen.draft.widget_shown.to_index(), r_ws)
+    screen.draft.widget_shown = WidgetShown.from_index(next_ws)
+    if in_list && point_in_rect(mx, my, r_ws) {
+        tip_title = l_ws
+        tip_body = "Controls which armor slots appear in the widget."
+    }
+    y += CFG_BTN_ROW_H
+
+    // 4. Offhand Slot Behavior
+    let r_ohb: marrow.Rect = marrow.rect(row_x, y + 1.0f32, row_w, CFG_BTN_ROW_H - 2.0f32)
+    let l_ohb: str = localize_or("armorhud.option.offhandSlotBehavior", "Offhand Slot")
+    let ohb_opts: [str; 3] = [
+        localize_or("armorhud.option.alwaysIgnore", "Always Ignore"),
+        localize_or("armorhud.option.adhere", "Adhere"),
+        localize_or("armorhud.option.alwaysLeaveSpace", "Always Leave Space"),
+    ]
+    let next_ohb: u32 = kit_vanilla.mc_cycle_button_sdk(th, "ukusarmorhud.cfg.offhandSlotBehavior", l_ohb, ohb_opts, screen.draft.offhand_slot_behavior.to_index(), r_ohb)
+    screen.draft.offhand_slot_behavior = OffhandSlotBehavior.from_index(next_ohb)
+    if in_list && point_in_rect(mx, my, r_ohb) {
+        tip_title = l_ohb
+        tip_body = "Spacing around the offhand slot and hotbar attack indicator."
+    }
+    y += CFG_BTN_ROW_H
+
+    // 5. Durability Display
+    let r_dd: marrow.Rect = marrow.rect(row_x, y + 1.0f32, row_w, CFG_BTN_ROW_H - 2.0f32)
+    let l_dd: str = localize_or("armorhud.option.durabilityDisplay", "Durability Display")
+    let dd_opts: [str; 3] = [
+        localize_or("armorhud.option.bar", "Bar"),
+        localize_or("armorhud.option.numeric", "Numeric"),
+        localize_or("armorhud.option.percentage", "Percentage"),
+    ]
+    let next_dd: u32 = kit_vanilla.mc_cycle_button_sdk(th, "ukusarmorhud.cfg.durabilityDisplay", l_dd, dd_opts, screen.draft.durability_display.to_index(), r_dd)
+    screen.draft.durability_display = DurabilityDisplay.from_index(next_dd)
+    if in_list && point_in_rect(mx, my, r_dd) {
+        tip_title = l_dd
+        tip_body = "Show only the item bar, remaining points, or percentage."
+    }
+    y += CFG_BTN_ROW_H
+
+    // 6. Reversed
+    let r_rev: marrow.Rect = marrow.rect(row_x, y, row_w, CFG_TOGGLE_ROW_H)
+    let l_rev: str = localize_or("armorhud.option.reversed", "Reversed")
+    screen.draft.reversed = kit_vanilla.mc_toggle_sdk(th, "ukusarmorhud.cfg.reversed", l_rev, screen.draft.reversed, r_rev)
+    if in_list && point_in_rect(mx, my, r_rev) {
+        tip_title = l_rev
+        tip_body = "Reverse armor order from boots to helmet."
+    }
+    y += CFG_TOGGLE_ROW_H
+
+    // 7. Show Icons
+    let r_ic: marrow.Rect = marrow.rect(row_x, y, row_w, CFG_TOGGLE_ROW_H)
+    let l_ic: str = localize_or("armorhud.option.showIcons", "Show Icons")
+    screen.draft.icons_shown = kit_vanilla.mc_toggle_sdk(th, "ukusarmorhud.cfg.iconsShown", l_ic, screen.draft.icons_shown, r_ic)
+    if in_list && point_in_rect(mx, my, r_ic) {
+        tip_title = l_ic
+        tip_body = "Show empty armor-slot outline icons in empty slots."
+    }
+    y += CFG_TOGGLE_ROW_H
+
+    // 8. Show Offhand Durability
+    let r_ohd: marrow.Rect = marrow.rect(row_x, y, row_w, CFG_TOGGLE_ROW_H)
+    let l_ohd: str = localize_or("armorhud.option.offhandDura", "Show Offhand Durability")
+    screen.draft.off_hand_durability = kit_vanilla.mc_toggle_sdk(th, "ukusarmorhud.cfg.offHandDurability", l_ohd, screen.draft.off_hand_durability, r_ohd)
+    if in_list && point_in_rect(mx, my, r_ohd) {
+        tip_title = l_ohd
+        tip_body = "Show durability text, warning icon, and sound for offhand."
+    }
+    y += CFG_TOGGLE_ROW_H
+
+    // 9. Show Main Hand Durability
+    let r_mhd: marrow.Rect = marrow.rect(row_x, y, row_w, CFG_TOGGLE_ROW_H)
+    let l_mhd: str = localize_or("armorhud.option.mainHandDura", "Show Main Hand Durability")
+    screen.draft.main_hand_durability = kit_vanilla.mc_toggle_sdk(th, "ukusarmorhud.cfg.mainHandDurability", l_mhd, screen.draft.main_hand_durability, r_mhd)
+    if in_list && point_in_rect(mx, my, r_mhd) {
+        tip_title = l_mhd
+        tip_body = "Show outlined durability text and sound for main hand."
+    }
+
+    (tip_title, tip_body)
+}
+
+priv fn render_position_tab(
+    th: kit_vanilla.VanillaTheme,
+    mut screen: ConfigScreenState,
+    row_x: f32,
+    row_w: f32,
+    start_y: f32,
+    mx: f32,
+    my: f32,
+    in_list: bool,
+) -> (bool, str, str) needs { marrow.Ui, marrow.Assets } {
+    let y: f32 = start_y
+    let focused: bool = false
+    let tip_title: str = ""
+    let tip_body: str = ""
+
+    // 1. Anchor
+    let r_an: marrow.Rect = marrow.rect(row_x, y + 1.0f32, row_w, CFG_BTN_ROW_H - 2.0f32)
+    let l_an: str = localize_or("armorhud.option.anchor", "Anchor")
+    let an_opts: [str; 5] = [
+        localize_or("armorhud.option.topCenter", "Top Center"),
+        localize_or("armorhud.option.top", "Top"),
+        localize_or("armorhud.option.verticalCenter", "Vertical Center"),
+        localize_or("armorhud.option.bottom", "Bottom"),
+        localize_or("armorhud.option.hotbar", "Hotbar"),
+    ]
+    let next_an: u32 = kit_vanilla.mc_cycle_button_sdk(th, "ukusarmorhud.cfg.anchor", l_an, an_opts, screen.draft.anchor.to_index(), r_an)
+    screen.draft.anchor = Anchor.from_index(next_an)
+    if in_list && point_in_rect(mx, my, r_an) {
+        tip_title = l_an
+        tip_body = "Screen region where the armor widget is attached."
+    }
+    y += CFG_BTN_ROW_H
+
+    // 2. Side
+    let r_sd: marrow.Rect = marrow.rect(row_x, y + 1.0f32, row_w, CFG_BTN_ROW_H - 2.0f32)
+    let l_sd: str = localize_or("armorhud.option.side", "Side")
+    let sd_opts: [str; 2] = [
+        localize_or("options.mainHand.left", "Left"),
+        localize_or("options.mainHand.right", "Right"),
+    ]
+    let next_sd: u32 = kit_vanilla.mc_cycle_button_sdk(th, "ukusarmorhud.cfg.side", l_sd, sd_opts, screen.draft.side.to_index(), r_sd)
+    screen.draft.side = Side.from_index(next_sd)
+    if in_list && point_in_rect(mx, my, r_sd) {
+        tip_title = l_sd
+        tip_body = "Left or right side of the anchor (or hotbar)."
+    }
+    y += CFG_BTN_ROW_H
+
+    // 3. Orientation
+    let r_or: marrow.Rect = marrow.rect(row_x, y + 1.0f32, row_w, CFG_BTN_ROW_H - 2.0f32)
+    let l_or: str = localize_or("armorhud.option.orientation", "Orientation")
+    let or_opts: [str; 2] = [
+        localize_or("armorhud.option.horizontal", "Horizontal"),
+        localize_or("armorhud.option.vertical", "Vertical"),
+    ]
+    let next_or: u32 = kit_vanilla.mc_cycle_button_sdk(th, "ukusarmorhud.cfg.orientation", l_or, or_opts, screen.draft.orientation.to_index(), r_or)
+    screen.draft.orientation = Orientation.from_index(next_or)
+    if in_list && point_in_rect(mx, my, r_or) {
+        tip_title = l_or
+        tip_body = "Arrange armor slots in a row or a column."
+    }
+    y += CFG_BTN_ROW_H
+
+    // 4. Push Bossbars
+    let r_pb: marrow.Rect = marrow.rect(row_x, y, row_w, CFG_TOGGLE_ROW_H)
+    let l_pb: str = localize_or("armorhud.option.pushBossbars", "Push Bossbars")
+    screen.draft.push_bossbars = kit_vanilla.mc_toggle_sdk(th, "ukusarmorhud.cfg.pushBossbars", l_pb, screen.draft.push_bossbars, r_pb)
+    if in_list && point_in_rect(mx, my, r_pb) {
+        tip_title = l_pb
+        tip_body = "Shift bossbars down when anchored at Top Center."
+    }
+    y += CFG_TOGGLE_ROW_H
+
+    // 5. Push Effect Icons
+    let r_pe: marrow.Rect = marrow.rect(row_x, y, row_w, CFG_TOGGLE_ROW_H)
+    let l_pe: str = localize_or("armorhud.option.pushIcons", "Push Effect Icons")
+    screen.draft.push_status_effect_icons = kit_vanilla.mc_toggle_sdk(th, "ukusarmorhud.cfg.pushStatusEffectIcons", l_pe, screen.draft.push_status_effect_icons, r_pe)
+    if in_list && point_in_rect(mx, my, r_pe) {
+        tip_title = l_pe
+        tip_body = "Shift status effect icons down at Top Right."
+    }
+    y += CFG_TOGGLE_ROW_H
+
+    // 6. Push Subtitles
+    let r_ps: marrow.Rect = marrow.rect(row_x, y, row_w, CFG_TOGGLE_ROW_H)
+    let l_ps: str = localize_or("armorhud.option.pushSubtitles", "Push Subtitles")
+    screen.draft.push_subtitles = kit_vanilla.mc_toggle_sdk(th, "ukusarmorhud.cfg.pushSubtitles", l_ps, screen.draft.push_subtitles, r_ps)
+    if in_list && point_in_rect(mx, my, r_ps) {
+        tip_title = l_ps
+        tip_body = "Shift subtitles up when anchored at Bottom Right."
+    }
+    y += CFG_TOGGLE_ROW_H
+
+    // 7. X Offset
+    let r_ox: marrow.Rect = marrow.rect(row_x, y, row_w, CFG_INPUT_ROW_H)
+    let l_ox: str = localize_or("armorhud.option.offsetX", "X Offset")
+    if render_int_input_row(
+        th,
+        "ukusarmorhud.cfg.offsetX",
+        "ukusarmorhud.cfg.offsetX.lbl",
+        l_ox,
+        "0",
+        mut screen.offset_x_text,
+        mut screen.draft.offset_x,
+        MIN_OFFSET,
+        MAX_OFFSET,
+        r_ox,
+    ) {
+        focused = true
+    }
+    if in_list && point_in_rect(mx, my, r_ox) {
+        tip_title = l_ox
+        tip_body = "Horizontal offset in GUI px (-10000 to 10000)."
+    }
+    y += CFG_INPUT_ROW_H
+
+    // 8. Y Offset
+    let r_oy: marrow.Rect = marrow.rect(row_x, y, row_w, CFG_INPUT_ROW_H)
+    let l_oy: str = localize_or("armorhud.option.offsetY", "Y Offset")
+    if render_int_input_row(
+        th,
+        "ukusarmorhud.cfg.offsetY",
+        "ukusarmorhud.cfg.offsetY.lbl",
+        l_oy,
+        "0",
+        mut screen.offset_y_text,
+        mut screen.draft.offset_y,
+        MIN_OFFSET,
+        MAX_OFFSET,
+        r_oy,
+    ) {
+        focused = true
+    }
+    if in_list && point_in_rect(mx, my, r_oy) {
+        tip_title = l_oy
+        tip_body = "Vertical offset in GUI px (-10000 to 10000)."
+    }
+
+    (focused, tip_title, tip_body)
+}
+
+priv fn render_warning_tab(
+    th: kit_vanilla.VanillaTheme,
+    mut screen: ConfigScreenState,
+    row_x: f32,
+    row_w: f32,
+    start_y: f32,
+    mx: f32,
+    my: f32,
+    in_list: bool,
+) -> (bool, str, str) needs { marrow.Ui, marrow.Assets } {
+    let y: f32 = start_y
+    let focused: bool = false
+    let tip_title: str = ""
+    let tip_body: str = ""
+
+    // 1. Play Breaking Sound
+    let r_snd: marrow.Rect = marrow.rect(row_x, y, row_w, CFG_TOGGLE_ROW_H)
+    let l_snd: str = localize_or("armorhud.option.playBreakSound", "Play Breaking Sound")
+    screen.draft.play_break_sound = kit_vanilla.mc_toggle_sdk(th, "ukusarmorhud.cfg.playBreakSound", l_snd, screen.draft.play_break_sound, r_snd)
+    if in_list && point_in_rect(mx, my, r_snd) {
+        tip_title = l_snd
+        tip_body = "Play a warning sound when a low-durability item wears."
+    }
+    y += CFG_TOGGLE_ROW_H
+
+    // 2. Show Warning
+    let r_sw: marrow.Rect = marrow.rect(row_x, y, row_w, CFG_TOGGLE_ROW_H)
+    let l_sw: str = localize_or("armorhud.option.showWarning", "Show Warning")
+    screen.draft.warning_shown = kit_vanilla.mc_toggle_sdk(th, "ukusarmorhud.cfg.warningShown", l_sw, screen.draft.warning_shown, r_sw)
+    if in_list && point_in_rect(mx, my, r_sw) {
+        tip_title = l_sw
+        tip_body = "Show the red warning icon on low-durability slots."
+    }
+    y += CFG_TOGGLE_ROW_H
+
+    // 3. Icon Bob Intensity
+    let r_bob: marrow.Rect = marrow.rect(row_x, y, row_w, CFG_INPUT_ROW_H)
+    let l_bob: str = localize_or("armorhud.option.iconBobIntensity", "Icon Bob Intensity")
+    if render_int_input_row(
+        th,
+        "ukusarmorhud.cfg.warningBobIntensity",
+        "ukusarmorhud.cfg.warningBobIntensity.lbl",
+        l_bob,
+        "3",
+        mut screen.bob_text,
+        mut screen.draft.warning_bob_intensity,
+        MIN_BOB_INTENSITY,
+        MAX_BOB_INTENSITY,
+        r_bob,
+    ) {
+        focused = true
+    }
+    if in_list && point_in_rect(mx, my, r_bob) {
+        tip_title = l_bob
+        tip_body = "Warning icon bob range in GUI px (0 disables, max 64)."
+    }
+    y += CFG_INPUT_ROW_H
+
+    // 4. Min Durability (flat remaining points)
+    let r_mdv: marrow.Rect = marrow.rect(row_x, y, row_w, CFG_INPUT_ROW_H)
+    let l_mdv: str = localize_or("armorhud.option.minDuraValue", "Min Durability")
+    if render_int_input_row(
+        th,
+        "ukusarmorhud.cfg.minDurabilityValue",
+        "ukusarmorhud.cfg.minDurabilityValue.lbl",
+        l_mdv,
+        "20",
+        mut screen.min_dura_text,
+        mut screen.draft.min_durability_value,
+        MIN_DURABILITY_VALUE_LO,
+        MIN_DURABILITY_VALUE_HI,
+        r_mdv,
+    ) {
+        focused = true
+    }
+    if in_list && point_in_rect(mx, my, r_mdv) {
+        tip_title = l_mdv
+        tip_body = "Warn at or below this many points (-1 disables)."
+    }
+    y += CFG_INPUT_ROW_H
+
+    // 5. Min Durability (percentage slider, 0%..100%)
+    let r_mdp: marrow.Rect = marrow.rect(row_x, y + 2.0f32, row_w, CFG_SLIDER_ROW_H - 2.0f32)
+    let l_mdp: str = localize_or("armorhud.option.minDuraPercent", "Min Durability")
+    let pct_txt: str = format_percent_label(screen.draft.min_durability_percentage)
+    let slider_lbl: str = "${l_mdp}: ${pct_txt}"
+    let cur_f32: f32 = screen.draft.min_durability_percentage.to_f32()
+    let next_f32: f32 = kit_vanilla.mc_slider_sdk(
+        th,
+        "ukusarmorhud.cfg.minDurabilityPercentage",
+        slider_lbl,
+        cur_f32,
+        0.0f32,
+        1.0f32,
+        0.01f32,
+        r_mdp,
+    )
+    if std.f32.is_finite(next_f32) && std.f32.abs(next_f32 - cur_f32) > 0.0001f32 {
+        let clamped: f32 = math.clamp_f32(next_f32, 0.0f32, 1.0f32)
+        let rounded: f64 = std.f64.floor(clamped.to_f64() * 100.0f64 + 0.5f64) / 100.0f64
+        screen.draft.min_durability_percentage = rounded
+    }
+    if in_list && point_in_rect(mx, my, r_mdp) {
+        tip_title = l_mdp
+        tip_body = "Warn at or below this remaining durability percentage."
+    }
+
+    (focused, tip_title, tip_body)
+}
+
+/// Renders the 3-tab config screen and returns any requested close/save action.
+pub fn render_config_screen(mut screen: ConfigScreenState) -> ConfigScreenAction needs { marrow.Ui, marrow.Input, marrow.Assets } {
+    let (vw, vh): (f32, f32) = marrow.Ui.viewport()
+    if !(vw >= 160.0f32) || !(vh >= 120.0f32) {
+        return .None
+    }
+
+    let th: kit_vanilla.VanillaTheme = kit_vanilla.VanillaTheme.dark()
+
+    // Full-viewport translucent backdrop that captures pointer input while keeping
+    // the live draft HUD preview visible around the panel.
+    let full_r: marrow.Rect = marrow.rect(0.0f32, 0.0f32, vw, vh)
+    marrow.Ui.push_layer(marrow.UiLayer.Popover)
+    marrow.Ui.surface(
+        full_r,
+        marrow.SurfaceStyle {
+            mode: marrow.SURF_SOLID_RECT
+            rgba0: CFG_BACKDROP_RGBA
+            rgba1: 0u32
+            radius_px: 0u8
+            border_half_px: 0u8
+            uv: (0u16, 0u16, 0u16, 0u16)
+            aux: (0u8, 0u8, 0u8, 0u8)
+            flags: 0u8
+        },
+    )
+    let _bg: marrow.Interaction = marrow.Ui.sense("ukusarmorhud.cfg.backdrop", marrow.UiRole.Panel, "", full_r)
+    marrow.Ui.capture_mouse()
+
+    let panel_w: f32 = snap_i(math.clamp_f32(vw - 24.0f32, 220.0f32, CFG_PANEL_MAX_W))
+    let max_avail_h: f32 = vh - CFG_TAB_H - 20.0f32
+    let panel_h: f32 = snap_i(math.clamp_f32(max_avail_h, 110.0f32, CFG_PANEL_MAX_H))
+    let total_h: f32 = panel_h + CFG_TAB_H
+    let panel_x: f32 = snap_i((vw - panel_w) * 0.5f32)
+    let top_y: f32 = snap_i((vh - total_h) * 0.5f32)
+    let panel_y: f32 = top_y + CFG_TAB_H
+    let panel_r: marrow.Rect = marrow.rect(panel_x, panel_y, panel_w, panel_h)
+    let tab_r: marrow.Rect = marrow.rect(panel_x + 6.0f32, top_y, panel_w - 12.0f32, CFG_TAB_H)
+
+    // Publish HUD exclusion covering both the panel and its fused top tabs.
+    marrow.Ui.r#region(
+        "ukusarmorhud.cfg.panel_region",
+        marrow.rect(panel_x, top_y, panel_w, total_h),
+        true,
+    )
+
+    let title: str = localize_or("armorhud.config", "uku's Armor Hud config")
+    kit_vanilla.container_panel_sdk(th, "ukusarmorhud.cfg.panel", title, panel_r)
+
+    let tab_labels: [str; 3] = [
+        localize_or("armorhud.config.style", "Style"),
+        localize_or("armorhud.config.position", "Position"),
+        localize_or("armorhud.config.warning", "Warning"),
+    ]
+    let next_tab: u32 = kit_vanilla.mc_tabs_sdk(th, "ukusarmorhud.cfg.tab", tab_labels, screen.active_tab, tab_r)
+    if next_tab != screen.active_tab {
+        screen.active_tab = next_tab
+        screen.scroll_y = 0.0f32
+        screen.any_input_focused = false
+        marrow.Ui.set_scroll_offset("ukusarmorhud.cfg.scroll", 0.0f32)
+        marrow.Ui.set_focus(0u64)
+    }
+
+    let well_r: marrow.Rect = marrow.rect(
+        panel_x + CFG_PAD,
+        panel_y + CFG_HEADER_H,
+        panel_w - CFG_PAD * 2.0f32,
+        panel_h - CFG_HEADER_H - CFG_FOOTER_H,
+    )
+    let inner: marrow.Rect = kit_vanilla.mc_list_well_sdk(th, "ukusarmorhud.cfg.well", well_r)
+
+    let content_h: f32 = tab_content_height(screen.active_tab)
+    let needs_scroll: bool = content_h > inner.h
+    let list_w: f32 = if needs_scroll { inner.w - CFG_SCROLLBAR_W - 2.0f32 } else { inner.w }
+    let list_r: marrow.Rect = marrow.rect(inner.x, inner.y, list_w, inner.h)
+
+    if needs_scroll {
+        let wheel_y: f32 = marrow.Ui.scroll_offset("ukusarmorhud.cfg.scroll", inner, content_h, inner.h, 16.0f32)
+        let track_r: marrow.Rect = marrow.rect(inner.x + inner.w - CFG_SCROLLBAR_W, inner.y, CFG_SCROLLBAR_W, inner.h)
+        let next_y: f32 = kit_vanilla.mc_scrollbar_sdk(th, "ukusarmorhud.cfg.scrollbar", track_r, inner.h, content_h, wheel_y)
+        if next_y != wheel_y {
+            marrow.Ui.set_scroll_offset("ukusarmorhud.cfg.scroll", next_y)
+        }
+        screen.scroll_y = next_y
+    } else {
+        screen.scroll_y = 0.0f32
+    }
+
+    let (mx, my): (f32, f32) = marrow.Input.mouse_pos()
+    let in_list: bool = point_in_rect(mx, my, list_r)
+
+    marrow.Ui.push_clip(list_r)
+    let row_x: f32 = snap_i(list_r.x + 4.0f32)
+    let row_w: f32 = snap_i(list_r.w - 8.0f32)
+    let start_y: f32 = snap_i(list_r.y + 4.0f32 - screen.scroll_y)
+
+    let focused: bool = false
+    let tip_title: str = ""
+    let tip_body: str = ""
+    if screen.active_tab == TAB_STYLE {
+        let (tt, tb): (str, str) = render_style_tab(th, mut screen, row_x, row_w, start_y, mx, my, in_list)
+        tip_title = tt
+        tip_body = tb
+    } else if screen.active_tab == TAB_POSITION {
+        let (f, tt, tb): (bool, str, str) = render_position_tab(th, mut screen, row_x, row_w, start_y, mx, my, in_list)
+        focused = f
+        tip_title = tt
+        tip_body = tb
+    } else {
+        let (f, tt, tb): (bool, str, str) = render_warning_tab(th, mut screen, row_x, row_w, start_y, mx, my, in_list)
+        focused = f
+        tip_title = tt
+        tip_body = tb
+    }
+    screen.any_input_focused = focused
+    marrow.Ui.pop_clip()
+
+    // Footer buttons: Reset (left), Cancel + Done (right).
+    let btn_y: f32 = snap_i(panel_y + panel_h - 24.0f32)
+    let btn_h: f32 = 18.0f32
+    let reset_w: f32 = 64.0f32
+    let cancel_w: f32 = 64.0f32
+    let done_w: f32 = 72.0f32
+    let gap: f32 = 4.0f32
+
+    let reset_r: marrow.Rect = marrow.rect(panel_x + CFG_PAD, btn_y, reset_w, btn_h)
+    let done_r: marrow.Rect = marrow.rect(panel_x + panel_w - CFG_PAD - done_w, btn_y, done_w, btn_h)
+    let cancel_r: marrow.Rect = marrow.rect(done_r.x - gap - cancel_w, btn_y, cancel_w, btn_h)
+
+    let can_reset: bool = !config_is_default(screen.draft)
+    if kit_vanilla.mc_button_sdk(th, "ukusarmorhud.cfg.reset", "Reset", can_reset, reset_r) {
+        screen.sync_from_config(Config.defaults())
+        screen.any_input_focused = false
+        marrow.Ui.set_focus(0u64)
+    }
+    let action: ConfigScreenAction = .None
+    if kit_vanilla.mc_button_sdk(th, "ukusarmorhud.cfg.cancel", "Cancel", true, cancel_r) {
+        action = .CancelAndClose
+    }
+    if kit_vanilla.mc_button_sdk(th, "ukusarmorhud.cfg.done", "Done", true, done_r) {
+        action = .SaveAndClose
+    }
+
+    if tip_title.len() > 0u64 && tip_body.len() > 0u64 && !focused {
+        let lines: [str; 1] = [tip_body]
+        kit_vanilla.mc_tooltip_themed_sdk(th, "ukusarmorhud.cfg.tooltip", tip_title, lines)
+    }
+
+    marrow.Ui.pop_layer()
+    action
+}

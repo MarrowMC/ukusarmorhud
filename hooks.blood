@@ -1,0 +1,337 @@
+namespace ukusarmorhud
+
+// Marrow client lifecycle, input, command, and HUD hook entrypoints.
+//
+// Core-first note (see `PARITY.md`):
+// - Wired live: `config/ukusarmorhud.bcfg` load/save/reload (all 22 options),
+//   `/ukusarmorhud` and `/armorhud` client commands (`config`, `toggle`, `reload`,
+//   `reset`), native 3-tab `kit_vanilla` config screen with live draft preview and
+//   two-step `Escape`, armor/elytra item rendering (`Ui.item` with `meta_id`),
+//   durability bars, `NUMERIC` / `PERCENTAGE` durability text, offhand text and
+//   warning icon, main-hand 4-way outlined durability text, `ukus-armor-hud:warn.png`
+//   with bobbing, HUD exclusion rect, `F1`/Spectator/open-screen suppression,
+//   `MCNT` `TBL_SOUND` + `TBL_KEYBIND` registration, and `BreakSoundTracker`.
+// - Pending Marrow core primitives (not faked with hacks or `.WorldWrite`):
+//   vanilla GUI sprite loading (`GAP-UAH-01`), 90-degree sprite rotation (`GAP-UAH-02`),
+//   HUD-phase rendering behind screens (`GAP-UAH-03`), `mainHand` / `attackIndicator` /
+//   `attackStrengthScale` / `Hud.getGuiTicks()` / `getCameraEntity()` (`GAP-UAH-04`),
+//   vanilla bossbar/effect/subtitle push offsets (`GAP-UAH-05`), client-side
+//   `SoundEvent` playback under `SoundSource.PLAYERS` (`GAP-UAH-06`), native
+//   `TBL_KEYBIND` Controls registration + query (`GAP-UAH-07`), and client-side
+//   actionbar overlay messages (`GAP-UAH-08`).
+
+/// Parsed client-side `/ukusarmorhud` or `/armorhud` command.
+@derive(Copy, Eq)
+pub enum ClientCommand {
+    /// Not a command owned by this mod (pass through to vanilla/server).
+    Ignore
+    /// Open the in-game config screen (`/ukusarmorhud [config]` or `/armorhud [config]`).
+    OpenConfig
+    /// Toggle `enabled` and persist (`/ukusarmorhud toggle` or `/armorhud toggle`).
+    Toggle
+    /// Reload `config/ukusarmorhud.bcfg` (`/ukusarmorhud reload` or `/armorhud reload`).
+    ReloadConfig
+    /// Reset config to upstream defaults and persist (`/ukusarmorhud reset` or `/armorhud reset`).
+    ResetConfig
+}
+
+/// Parses a client command string (with or without a leading `/`).
+pub fn parse_client_command(raw: str) -> ClientCommand {
+    let t: str = raw.trim()
+    let body: str = if t.starts_with("/") {
+        t[1u64..t.len()].trim()
+    } else {
+        t
+    }
+    if body == "ukusarmorhud" || body == "ukusarmorhud config" || body == "armorhud" || body == "armorhud config" {
+        .OpenConfig
+    } else if body == "ukusarmorhud toggle" || body == "armorhud toggle" {
+        .Toggle
+    } else if body == "ukusarmorhud reload" || body == "armorhud reload" {
+        .ReloadConfig
+    } else if body == "ukusarmorhud reset" || body == "armorhud reset" {
+        .ResetConfig
+    } else {
+        .Ignore
+    }
+}
+
+/// One-time initialization hook (`.Init`).
+pub fn on_init() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = claim_state() else {
+        return
+    }
+    defer release_state(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    sl[0u64].config = load_config()
+    sl[0u64].config_loaded = true
+    sl[0u64].hud_hidden = read_host_flag("hud.hidden")
+    sl[0u64].pause_screen_open = read_host_flag("ui.mc_pause_screen")
+    marrow.Core.log(marrow.LogLevel.Info, "uku's Armor HUD initialized (unofficial Marrow port of 0.15.0+mc26.4)")
+}
+
+/// One-time shutdown hook (`.Shutdown`). Clears session-only UI state and drops the state box.
+pub fn on_shutdown() needs { marrow.Core } {
+    if try_claim_state() is .Some(lease) {
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        sl[0u64].reset_session()
+        release_state(move lease)
+    }
+    drop_state()
+}
+
+/// Live configuration reload hook (`.ConfigReload`).
+pub fn on_config_reload() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = claim_state() else {
+        return
+    }
+    defer release_state(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    sl[0u64].config = load_config()
+    sl[0u64].config_loaded = true
+    sl[0u64].hud_hidden = read_host_flag("hud.hidden")
+    sl[0u64].pause_screen_open = read_host_flag("ui.mc_pause_screen")
+}
+
+/// Fixed-rate client tick hook (`.ClientTick`).
+@overflow(wrap)
+pub fn on_client_tick() needs { marrow.Core, marrow.Ui, marrow.WorldRead, marrow.Save } {
+    let .Some(lease) = claim_state() else {
+        return
+    }
+    defer release_state(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    if !sl[0u64].config_loaded {
+        sl[0u64].config = load_config()
+        sl[0u64].config_loaded = true
+    }
+    sl[0u64].hud_hidden = read_host_flag("hud.hidden")
+    sl[0u64].pause_screen_open = read_host_flag("ui.mc_pause_screen")
+
+    // Detect world exit / disconnect on this client-only mod so no ghost screen
+    // or stale break-sound snapshot carries across worlds.
+    let vitals_opt: Option<marrow.PlayerVitals> = marrow.WorldRead.player_vitals(marrow.LOCAL_PLAYER_ID)
+    if vitals_opt is .None {
+        if sl[0u64].in_world || sl[0u64].config_screen.open || sl[0u64].config_screen.pending_open {
+            sl[0u64].reset_session()
+        }
+        return
+    }
+    sl[0u64].in_world = true
+    if !sl[0u64].pause_screen_open {
+        sl[0u64].client_ticks += 1i32
+    }
+
+    // Step the low-durability break-sound tracker (matches upstream `MixinMinecraft.playBreakSound`).
+    // Actual `SoundEvent` playback awaits client-side `SoundEvent` support (`GAP-UAH-06`).
+    if sl[0u64].config.play_break_sound {
+        let equip: PlayerEquipment = read_player_equipment(marrow.LOCAL_PLAYER_ID)
+        if sl[0u64].break_sound.step(sl[0u64].config, equip) {
+            sl[0u64].break_sound_triggers += 1u64
+        }
+    }
+
+    // Complete a deferred `/ukusarmorhud` or `/armorhud` screen open once ChatScreen closes.
+    if sl[0u64].config_screen.pending_open {
+        if !marrow.Ui.gui_screen_open() {
+            sl[0u64].config_screen.pending_open = false
+            sl[0u64].config_screen.pending_ticks = 0u8
+            if marrow.Ui.open_local_screen(CONFIG_SCREEN_ID) {
+                let cfg_copy: Config = sl[0u64].config
+                sl[0u64].config_screen.begin_open(cfg_copy)
+            }
+        } else if sl[0u64].config_screen.pending_ticks > 0u8 {
+            sl[0u64].config_screen.pending_ticks -= 1u8
+        } else {
+            sl[0u64].config_screen.pending_open = false
+        }
+    }
+
+    // Reconcile if vanilla/host closed MarrowScreen externally.
+    if sl[0u64].config_screen.open {
+        let host_open: bool = marrow.Ui.gui_screen_open()
+        let sid: u32 = marrow.Ui.gui_screen_id()
+        if host_open && (sid == CONFIG_SCREEN_ID.to_u32() || sid == 0u32) && !sl[0u64].pause_screen_open {
+            sl[0u64].config_screen.host_seen_open = true
+        } else if sl[0u64].config_screen.host_seen_open {
+            sl[0u64].config_screen.reset()
+        } else if sl[0u64].config_screen.open_grace_ticks > 0u8 {
+            sl[0u64].config_screen.open_grace_ticks -= 1u8
+        } else {
+            sl[0u64].config_screen.reset()
+        }
+    }
+}
+
+/// Client command hook (`.ClientCommand`). Handles `/ukusarmorhud` and `/armorhud`
+/// locally without forwarding them to the server.
+pub fn on_client_command() needs { marrow.Core, marrow.Save } {
+    let cmd: ClientCommand = parse_client_command(marrow.Core.command_text())
+    if cmd == ClientCommand.Ignore {
+        return
+    }
+    marrow.Core.cancel_event()
+    let .Some(lease) = claim_state() else {
+        return
+    }
+    defer release_state(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    if !sl[0u64].config_loaded {
+        sl[0u64].config = load_config()
+        sl[0u64].config_loaded = true
+    }
+    match cmd {
+        .Ignore => {},
+        .OpenConfig => {
+            sl[0u64].config_screen.pending_open = true
+            sl[0u64].config_screen.pending_ticks = CONFIG_OPEN_MAX_WAIT_TICKS
+        },
+        .Toggle => {
+            let next: Config = sl[0u64].config
+            next.enabled = !next.enabled
+            sl[0u64].config = next
+            save_config(next)
+            if sl[0u64].config_screen.open {
+                sl[0u64].config_screen.draft.enabled = next.enabled
+            }
+            let msg: str = format_toggle_message("Armor Hud toggled", next.enabled)
+            marrow.Core.log(marrow.LogLevel.Info, msg)
+        },
+        .ReloadConfig => {
+            let loaded: Config = load_config()
+            sl[0u64].config = loaded
+            if sl[0u64].config_screen.open {
+                sl[0u64].config_screen.sync_from_config(loaded)
+            }
+        },
+        .ResetConfig => {
+            let d: Config = Config.defaults()
+            sl[0u64].config = d
+            save_config(d)
+            if sl[0u64].config_screen.open {
+                sl[0u64].config_screen.sync_from_config(d)
+            }
+        },
+    }
+}
+
+priv fn handle_escape(mut sc: ConfigScreenState) needs { marrow.Ui } {
+    if !sc.open {
+        return
+    }
+    // Two-step Escape: first press blurs a focused text input; second closes the screen.
+    if sc.any_input_focused {
+        sc.any_input_focused = false
+        sc.escape_consumed = true
+        marrow.Ui.set_focus(0u64)
+        return
+    }
+    sc.reset()
+    let _closed: bool = marrow.Ui.close_local_screen()
+}
+
+/// Client input hook (`.Input`). Applies two-step `Escape` while the config screen is open.
+pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui } {
+    if !marrow.Input.key_just_pressed(marrow.KEY_ESCAPE) {
+        return
+    }
+    let .Some(lease) = try_claim_state() else {
+        return
+    }
+    defer release_state(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    if sl[0u64].config_screen.open {
+        handle_escape(mut sl[0u64].config_screen)
+    }
+}
+
+/// Renders the live armor HUD and hand durability overlays for `cfg`.
+pub fn render_live_hud(
+    cfg: Config,
+    client_ticks: i32,
+    publish_exclusion: bool,
+) needs { marrow.Ui, marrow.WorldRead } {
+    let (vw, vh): (f32, f32) = marrow.Ui.viewport()
+    if !std.f32.is_finite(vw) || !std.f32.is_finite(vh) || vw < 32.0f32 || vh < 32.0f32 {
+        return
+    }
+    let gui_w: i32 = std.f32.floor(vw).to_i32()
+    let gui_h: i32 = std.f32.floor(vh).to_i32()
+    let raw_lh: f32 = marrow.Ui.line_height(0u8, 1.0f32)
+    let lh: i32 = if std.f32.is_finite(raw_lh) && raw_lh >= 6.0f32 && raw_lh <= 32.0f32 {
+        std.f32.floor(raw_lh + 0.5f32).to_i32()
+    } else {
+        VANILLA_LINE_HEIGHT
+    }
+    let env: HudEnv = HudEnv {
+        gui_w: gui_w
+        gui_h: gui_h
+        line_height: lh
+        main_arm: .Right
+        attack_indicator: .Crosshair
+        attack_strength_scale: 1.0f32
+        compat: ModCompat.noop()
+        gui_ticks: client_ticks
+    }
+    let equip: PlayerEquipment = read_player_equipment(marrow.LOCAL_PLAYER_ID)
+    let rng: JavaRandom = JavaRandom.from_hud_ticks(client_ticks)
+    let _stats: HudDrawStats = draw_armor_hud(cfg, env, equip, mut rng, publish_exclusion)
+    let _hands: (u32, u32) = draw_main_and_offhand(cfg, env, equip, mut rng)
+}
+
+/// 2D HUD render hook (`.Hud2d`).
+pub fn on_hud_2d() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.Assets, marrow.WorldRead, marrow.Save } {
+    let .Some(lease) = try_claim_state() else {
+        return
+    }
+    defer release_state(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+
+    if sl[0u64].config_screen.open {
+        if marrow.Input.key_just_pressed(marrow.KEY_ESCAPE) {
+            if !sl[0u64].config_screen.escape_consumed {
+                handle_escape(mut sl[0u64].config_screen)
+                if !sl[0u64].config_screen.open {
+                    return
+                }
+            }
+        } else {
+            sl[0u64].config_screen.escape_consumed = false
+        }
+
+        // Live draft preview on Base layer behind the config panel backdrop.
+        if !sl[0u64].hud_hidden {
+            if marrow.WorldRead.player_vitals(marrow.LOCAL_PLAYER_ID) is .Some(v) {
+                if v.game_mode != marrow.GAME_MODE_SPECTATOR && v.game_mode != marrow.GAME_MODE_UNKNOWN {
+                    render_live_hud(sl[0u64].config_screen.draft, sl[0u64].client_ticks, false)
+                }
+            }
+        }
+
+        let action: ConfigScreenAction = render_config_screen(mut sl[0u64].config_screen)
+        match action {
+            .None => {},
+            .SaveAndClose => {
+                let saved: Config = sanitize_config(sl[0u64].config_screen.draft)
+                sl[0u64].config = saved
+                save_config(saved)
+                sl[0u64].config_screen.reset()
+                let _closed: bool = marrow.Ui.close_local_screen()
+            },
+            .CancelAndClose => {
+                sl[0u64].config_screen.reset()
+                let _closed: bool = marrow.Ui.close_local_screen()
+            },
+        }
+        return
+    }
+
+    let .Some(vitals) = marrow.WorldRead.player_vitals(marrow.LOCAL_PLAYER_ID) else {
+        return
+    }
+    let screen_open: bool = marrow.Ui.gui_screen_open()
+    if !should_draw_hud(sl[0u64].config, sl[0u64].hud_hidden, sl[0u64].pause_screen_open, screen_open, vitals.game_mode) {
+        return
+    }
+    render_live_hud(sl[0u64].config, sl[0u64].client_ticks, true)
+}
