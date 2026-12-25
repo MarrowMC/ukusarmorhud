@@ -22,6 +22,9 @@ pub const KEYBIND_TOGGLE_ID: str = "ukus-armor-hud:toggle"
 /// Upstream `KeyMapping` translation key for the HUD toggle keybind.
 pub const KEYBIND_TOGGLE_LANG_KEY: str = "armorhud.keybind.toggle"
 
+/// Marrow `TBL_KEYBIND` `KeyMapping` name and translation key (`key.<ns>.<path>`).
+pub const KEYBIND_TOGGLE_MAPPING_KEY: str = "key.ukus-armor-hud.toggle"
+
 /// Upstream actionbar confirmation message translation key when toggling the HUD.
 pub const KEYBIND_TOGGLE_MSG_KEY: str = "armorhud.keybind.toggle.msg"
 

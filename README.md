@@ -1,5 +1,7 @@
 # uku's Armor HUD (Unofficial Marrow Port)
 
+![uku's Armor HUD running on standalone Minecraft 26.4.1 with Marrow](./docs/cover.webp)
+
 An unofficial, clean-room [Marrow](https://marrowmc.com) port of
 [uku's Armor HUD](https://github.com/uku3lig/armor-hud) (`0.15.0+mc26.4`, MIT,
 originally [BerdinskiyBear's Armor HUD](https://github.com/BerdinskiyBear/armor-hud)),
@@ -10,36 +12,34 @@ written in Blood for standalone vanilla Minecraft `26.4.1`.
 
 ## Status
 
-`BLOCKED_ON_CORE` on Marrow `0.3.6` (`snap-f2ab81b0`). The `v0.0.1` release tag
-is held until the remaining Marrow core primitives listed in
-[`PARITY.md`](./PARITY.md) land (vanilla GUI sprite loading, 90-degree sprite
-rotation, HUD-phase rendering behind screens, `mainHand`/`attackIndicator`/
-`attackStrengthScale`/`Hud.getGuiTicks()`, vanilla overlay push offsets,
-client-side `SoundEvent` playback, native `TBL_KEYBIND` registration, client
-actionbar overlay messages, and `ui48` non-divisible viewport projection).
+`v0.0.1` pre-release: **100% functional parity** (`51/51` items done, `2`
+Fabric-only interop items N/A; see [`PARITY.md`](./PARITY.md)) with upstream
+`0.15.0+mc26.4` on standalone vanilla Minecraft `26.4.1`.
 
-### Working and Live-Verified on Minecraft `26.4.1`
+Requires Marrow `v0.3.7+` (post-`v0.3.6` `main` `0bf3194f+`,
+`SDK_SCHEMA_HASH = 0x0FDF12AB58B9DC26`, manifest `sdk: "^0.3.6"`).
 
-- All 4 armor slots (`HEAD`, `CHEST` including elytra and broken elytra, `LEGS`, `FEET`) with rich `meta_id` icons (dyed leather, armor trims, static baked enchantment glint) and vanilla-aligned durability bars.
-- All 4 `widgetShown` modes (`always`, `if_any_present`, `not_empty`, `damaged_pieces`) and `reversed` order.
-- All 5 anchors (`top_center`, `top`, `vertical_center`, `bottom`, `hotbar`), `left`/`right` side, `horizontal`/`vertical` orientation, and `offsetX`/`offsetY`.
-- Offhand slot spacing (`always_ignore`, `adhere`, `always_leave_space`) for the default right main arm.
-- Durability display modes: `bar`, `numeric`, and `percentage` (blank when undamaged, hidden on `unbreakable` items, colored with vanilla's HSV ramp).
-- Low-durability `8x8` `ukus-armor-hud:warn.png` warning icon with bobbing and both flat-value and percentage thresholds.
-- Independent offhand durability text/warning and main-hand 4-way 1 px black-outlined durability text on the selected hotbar slot.
-- `F1`, Spectator, Creative, Pause, and Chat visibility handling, plus HUD exclusion rectangles.
-- Native 3-tab `kit_vanilla` config screen (`Style`, `Position`, `Warning`) covering all 22 options, with live draft preview and two-step `Escape`.
-- Config persistence in `config/ukusarmorhud.bcfg` (verified across save, quit, and relaunch with no ghost screen).
-- Declarative `MCNT` registration of `ukus-armor-hud:armor_breaking` (`TBL_SOUND`, verified via `/playsound`) and `ukus-armor-hud:toggle` (`TBL_KEYBIND`), plus all 50 `en_us.json` keys under `assets/ukus-armor-hud/`.
+## Features
 
-## Commands
+- **Native vanilla slot chrome:** Renders `Hotbar`, `Rounded Corners`, `Rounded`, and `None` styles plus empty-slot armor icons (`container/slot/{helmet,chestplate,leggings,boots}`) straight from Minecraft's active resource packs, including 90-degree clockwise rotated chrome for `Vertical` layouts. Zero Mojang art is bundled.
+- **True HUD layering and alignment:** Draws in `HOOK_HUD_PHASE` (`HUD_PHASE_POST_HOTBAR` and `HUD_PHASE_POST_HOTBAR_DECORATIONS`), so the widget blurs behind `PauseScreen` and sits behind `ChatScreen` and toasts. Verified with 0 physical-pixel drift at both `1280x720` (`guiScale: 2`) and `3440x1440` (`guiScale: 3`).
+- **Rich armor and hand items:** Displays all 4 armor slots (including elytra and broken elytra, dyed leather, armor trims, animated enchantment glint, and `ENCHANTMENT_GLINT_OVERRIDE`), plus independent offhand durability/warning and 4-way 1 px black-outlined main-hand durability on the selected hotbar slot.
+- **Flexible layout and handedness:** Supports all 4 `widgetShown` modes (`always`, `if_any_present`, `not_empty`, `damaged_pieces`), `reversed` order, 5 anchors (`top_center`, `top`, `vertical_center`, `bottom`, `hotbar`), `left`/`right` side, `horizontal`/`vertical` orientation, `offsetX`/`offsetY`, offhand spacing (`always_ignore`, `adhere`, `always_leave_space`), left and right `mainHand`, and automatic `23` px shifting for the hotbar attack indicator.
+- **Vanilla overlay insets:** Pushes bossbars down (`top_center`), status effect icons down (`top` + `right`), and subtitles up (`bottom` + `right`) on the same frame via `HUD_PHASE_PRE_HUD`.
+- **Durability readouts and low-durability warnings:** Choose `bar`, `numeric`, or `percentage` (blank when undamaged, hidden on `unbreakable` items, colored with vanilla's HSV ramp). Shows the upstream `8x8` `warn.png` icon bobbing on `Hud.getGuiTicks()` when remaining durability crosses your flat-value or percentage threshold.
+- **Client-side break warning sound:** Plays `ukus-armor-hud:armor_breaking` automatically under `SoundSource.PLAYERS` (pitch `0.8..1.2`, with the `Armor Breaking` subtitle) when equipped gear takes low-durability wear, with no `WorldWrite` capability.
+- **Native keybind and actionbar feedback:** Adds `Toggle Armor Hud` (unbound by default) under `uku's Armor Hud` in `Options -> Controls -> Key Binds`, showing `Armor Hud toggled ON` / `OFF` on the actionbar.
+- **3-tab config screen:** Native `kit_vanilla` screen (`Style`, `Position`, `Warning`) covering all 22 options with live draft preview, hover tooltips, select-all-on-focus numeric inputs, and two-step `Escape`. Persists to `config/ukusarmorhud.bcfg`.
+
+## Commands and Keybinds
 
 Client-side only (never sent to the server):
 
-- `/ukusarmorhud` or `/armorhud` (or `... config`): open the 3-tab config screen.
-- `/ukusarmorhud toggle` or `/armorhud toggle`: toggle `enabled` and save.
-- `/ukusarmorhud reload` or `/armorhud reload`: reload `config/ukusarmorhud.bcfg`.
-- `/ukusarmorhud reset` or `/armorhud reset`: reset all 22 options to defaults and save.
+- `/armorhud` or `/ukusarmorhud` (or `... config`): open the 3-tab config screen.
+- `/armorhud toggle` or `/ukusarmorhud toggle`: toggle `enabled`, save, and display actionbar feedback.
+- `/armorhud reload` or `/ukusarmorhud reload`: reload `config/ukusarmorhud.bcfg`.
+- `/armorhud reset` or `/ukusarmorhud reset`: reset all 22 options to defaults and save.
+- **Keybind:** `Options -> Controls -> Key Binds -> uku's Armor Hud -> Toggle Armor Hud` (default: unbound).
 
 ## License and Attribution
 

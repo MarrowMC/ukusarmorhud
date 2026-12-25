@@ -48,5 +48,6 @@
   "armorhud.option.offhandDura": "Show Offhand Durability",
   "armorhud.keybind.toggle": "Toggle Armor Hud",
   "armorhud.keybind.toggle.msg": "Armor Hud toggled",
-  "armorhud.subtitle.armorBreaking": "Armor Breaking"
+  "armorhud.subtitle.armorBreaking": "Armor Breaking",
+  "key.ukus-armor-hud.toggle": "Toggle Armor Hud"
 }

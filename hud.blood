@@ -3,26 +3,22 @@ namespace ukusarmorhud
 // 2D HUD renderer matching upstream `ru.berdinskiybear.armorhud.ArmorHudRenderer`
 // (`drawArmorHud` and `renderMainAndOffhand`).
 //
-// Core-first note (see `PARITY.md`):
-// - Zero Mojang sprites are bundled and zero silent fallback frames are drawn.
-// - Horizontal `HOTBAR`, `ROUNDED_CORNERS`, and `ROUNDED` slot chrome plus empty
-//   armor-slot icons call `marrow.Ui.sprite` with exact `minecraft:textures/gui/sprites/...`
-//   keys (returns `false` cleanly until `GAP-UAH-01` / `appleskin` `GAP-6` lands).
-// - Vertical (`rot90_cw`) slot-chrome blits are intentionally skipped rather than
-//   drawn squished/unrotated until `GAP-UAH-02` (90-degree sprite rotation) lands.
-// - Armor items (`Ui.item` with `meta_id` in `key`), durability bars, `NUMERIC` /
-//   `PERCENTAGE` text, 4-way outlined main-hand text, offhand text/warning, and
-//   the upstream `8x8` `ukus-armor-hud:warn.png` icon with bobbing are all wired live.
+// Invoked from `HOOK_HUD_PHASE` (`HUD_PHASE_POST_HOTBAR` and
+// `HUD_PHASE_POST_HOTBAR_DECORATIONS`), where `Ui.sprite`, `Ui.sprite_ex`,
+// `Ui.item`, and `Ui.glyph_run` replay directly onto Minecraft's
+// `GuiGraphicsExtractor` strictly behind `Screen` blur, `ChatScreen`, and toasts.
+// Zero Mojang sprites are bundled; all vanilla hotbar and empty-slot sprites
+// resolve through the host's `ResourceManager` (honoring active resource packs).
 
 /// Summary counts returned by `draw_armor_hud` for diagnostics and `SimHost` tests.
 @derive(Copy, Eq)
 pub struct HudDrawStats {
     /// Number of visible armor slots processed (`0..=4`).
     pub visible_slots: u32
-    /// Number of slot-chrome `Ui.sprite` blits accepted by the host.
+    /// Number of slot-chrome sprite blits accepted by the host (including rotated blits).
     pub chrome_blits_drawn: u32
-    /// Number of slot-chrome blits skipped because `rot90_cw` is not yet in `Ui.sprite`.
-    pub chrome_blits_skipped_rot: u32
+    /// Number of slot-chrome blits emitted with `SPRITE_ROT_90_CW` via `Ui.sprite_ex`.
+    pub chrome_blits_rotated: u32
     /// Number of empty-slot icon `Ui.sprite` blits accepted by the host.
     pub empty_icons_drawn: u32
     /// Number of non-empty armor items emitted via `Ui.item`.
@@ -39,7 +35,7 @@ pub fn HudDrawStats.zero() -> HudDrawStats {
     HudDrawStats {
         visible_slots: 0u32
         chrome_blits_drawn: 0u32
-        chrome_blits_skipped_rot: 0u32
+        chrome_blits_rotated: 0u32
         empty_icons_drawn: 0u32
         items_drawn: 0u32
         dura_labels_drawn: 0u32
@@ -116,34 +112,42 @@ pub fn draw_warning_icon(x: i32, y: i32) -> bool needs { marrow.Ui } {
     marrow.Ui.sprite(warning_sprite_key(), src, dst, RGBA_WHITE)
 }
 
-/// Emits a `ChromeBlitPlan` through `marrow.Ui.sprite`, returning `(drawn, skipped_rotated)`.
+/// Emits a `ChromeBlitPlan` through `marrow.Ui.sprite` (horizontal) and
+/// `marrow.Ui.sprite_ex(..., SPRITE_ROT_90_CW)` (vertical), returning `(drawn, rotated)`.
 pub fn emit_slot_chrome(plan: ChromeBlitPlan, tint_rgba: u32) -> (u32, u32) needs { marrow.Ui } {
     let drawn: u32 = 0u32
-    let skipped_rot: u32 = 0u32
+    let rotated: u32 = 0u32
     let n: u64 = plan.len.to_u64()
     let i: u64 = 0u64
     while i < n && i < 4u64 {
         let b: SpriteBlit = plan.blits[i]
-        if b.rot90_cw {
-            // Pending GAP-UAH-02: never emit an unrotated/squished sprite into a vertical rect.
-            skipped_rot += 1u32
-        } else if b.src.width > 0i32 && b.src.height > 0i32 && b.dst.width > 0i32 && b.dst.height > 0i32 {
-            if marrow.Ui.sprite(b.sprite_key, b.src.to_marrow_rect(), b.dst.to_marrow_rect(), tint_rgba) {
+        if b.src.width > 0i32 && b.src.height > 0i32 && b.dst.width > 0i32 && b.dst.height > 0i32 {
+            let sr: marrow.Rect = b.src.to_marrow_rect()
+            let dr: marrow.Rect = b.dst.to_marrow_rect()
+            if b.rot90_cw {
+                if marrow.Ui.sprite_ex(b.sprite_key, sr, dr, tint_rgba, marrow.SPRITE_ROT_90_CW) {
+                    drawn += 1u32
+                    rotated += 1u32
+                }
+            } else if marrow.Ui.sprite(b.sprite_key, sr, dr, tint_rgba) {
                 drawn += 1u32
             }
         }
         i += 1u64
     }
-    (drawn, skipped_rot)
+    (drawn, rotated)
 }
 
 /// Draws the armor HUD widget, matching upstream `ArmorHudRenderer.drawArmorHud`.
+/// Set `in_hud_phase` to `true` when called from `HOOK_HUD_PHASE` so `meta_id`-bearing
+/// stacks preserve their exact host `ENCHANTMENT_GLINT_OVERRIDE` state.
 /// Publishes the effective bounding box as a HUD exclusion region when `publish_exclusion` is `true`.
 pub fn draw_armor_hud(
     cfg: Config,
     env: HudEnv,
     equip: PlayerEquipment,
     mut rng: JavaRandom,
+    in_hud_phase: bool,
     publish_exclusion: bool,
 ) -> HudDrawStats needs { marrow.Ui } {
     let stats: HudDrawStats = HudDrawStats.zero()
@@ -168,9 +172,9 @@ pub fn draw_armor_hud(
 
     let tint: u32 = white_rgba_with_opacity(env.compat.hud_opacity)
     let plan: ChromeBlitPlan = plan_slot_chrome(s.style, s.orientation, vis.len, rect)
-    let (cd, cs): (u32, u32) = emit_slot_chrome(plan, tint)
+    let (cd, cr): (u32, u32) = emit_slot_chrome(plan, tint)
     stats.chrome_blits_drawn = cd
-    stats.chrome_blits_skipped_rot = cs
+    stats.chrome_blits_rotated = cr
 
     let lh: i32 = if env.line_height > 0i32 { env.line_height } else { VANILLA_LINE_HEIGHT }
     let extras_side: Side = compute_extras_side(s)
@@ -186,7 +190,7 @@ pub fn draw_armor_hud(
             y += STEP * i.to_i32()
         }
 
-        // Empty-slot placeholder icon (pending GAP-UAH-01 for vanilla GUI sprite loading).
+        // Vanilla empty-slot armor outline icon (`container/slot/{helmet,chestplate,leggings,boots}`).
         if s.icons_shown && s.widget_shown.should_draw_empty_slots() && item.empty {
             let orig_idx: u64 = vis.slot_indices[i].to_u64()
             let src: marrow.Rect = marrow.rect(0.0f32, 0.0f32, SLOT_ITEM_SIZE.to_f32(), SLOT_ITEM_SIZE.to_f32())
@@ -201,7 +205,7 @@ pub fn draw_armor_hud(
             }
         }
 
-        // Armor item icon (with interned `meta_id`, durability bar, count, and glint flag).
+        // Armor item icon (with interned `meta_id`, durability bar, animated glint, and popTime).
         if !item.empty {
             let item_r: marrow.Rect = marrow.rect(
                 (x + SLOT_ITEM_INSET).to_f32(),
@@ -209,7 +213,7 @@ pub fn draw_armor_hud(
                 SLOT_ITEM_SIZE.to_f32(),
                 SLOT_ITEM_SIZE.to_f32(),
             )
-            marrow.Ui.item(slot_item_node_id(i), item.to_item_view(), item_r)
+            marrow.Ui.item(slot_item_node_id(i), item.to_item_view_for_phase(in_hud_phase), item_r)
             stats.items_drawn += 1u32
         }
 
