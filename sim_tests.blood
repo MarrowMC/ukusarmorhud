@@ -659,7 +659,8 @@ test "sim_open_config_screen_lifecycle_title_and_modmenu_stack" {
         let title_flags: u32 = std.sync.Shared.with_mutex<marrow.SimState, u32>(sim, |mut s: marrow.SimState| -> u32 {
             s.screen_meta.screen_flags
         })
-        assert title_flags == (marrow.SCREEN_FLAG_ALLOW_OVER_MENU | marrow.SCREEN_FLAG_MENU_BG)
+        // Marrow v0.3.10 adds SCREEN_FLAG_NO_OVERLAYS by itself, so compare only the flags this mod sets.
+        assert (title_flags & (marrow.SCREEN_FLAG_ALLOW_OVER_MENU | marrow.SCREEN_FLAG_PAUSE | marrow.SCREEN_FLAG_MENU_BG)) == (marrow.SCREEN_FLAG_ALLOW_OVER_MENU | marrow.SCREEN_FLAG_MENU_BG)
 
         on_client_tick()
         if try_claim_state() is .Some(lease) {
@@ -694,7 +695,7 @@ test "sim_open_config_screen_lifecycle_title_and_modmenu_stack" {
         let pause_flags: u32 = std.sync.Shared.with_mutex<marrow.SimState, u32>(sim, |mut s: marrow.SimState| -> u32 {
             s.screen_meta.screen_flags
         })
-        assert pause_flags == (marrow.SCREEN_FLAG_ALLOW_OVER_MENU | marrow.SCREEN_FLAG_PAUSE | marrow.SCREEN_FLAG_MENU_BG)
+        assert (pause_flags & (marrow.SCREEN_FLAG_ALLOW_OVER_MENU | marrow.SCREEN_FLAG_PAUSE | marrow.SCREEN_FLAG_MENU_BG)) == (marrow.SCREEN_FLAG_ALLOW_OVER_MENU | marrow.SCREEN_FLAG_PAUSE | marrow.SCREEN_FLAG_MENU_BG)
 
         marrow.sim_advance_frame(sim)
         marrow.sim_click(sim, "ukusarmorhud.cfg.durabilityDisplay")
