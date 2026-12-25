@@ -1,20 +1,42 @@
 # Changelog
 
-All notable changes to `ukusarmorhud` are documented in this file.
+All notable changes to this unofficial Marrow port of uku's Armor HUD are documented in this file.
 
-## Unreleased
-
-`v0.0.1` is held pending Marrow core primitives tracked in [`PARITY.md`](./PARITY.md).
+## 2026-12-25 v0.0.1
 
 ### Highlights
 
-- Initial clean-room Blood port of `uku3lig/armor-hud` `0.15.0+mc26.4` (`800ab09a`, MIT) targeting standalone vanilla Minecraft `26.4.1`.
+- **Vanilla-Matched Armor HUD**: See your equipped armor, elytra, dyed leather, armor trims, and enchantment glints right beside your hotbar or at any screen edge using real vanilla `Hotbar`, `Rounded Corners`, `Rounded`, or `None` slot frames, including 90-degree rotated vertical bars and empty-slot icons. It renders inside Minecraft's HUD pass, so it blurs behind the pause menu and stays behind chat and toasts. ([#1](https://github.com/MarrowMC/ukusarmorhud/pull/1))
+- **Smart Positioning and Overlay Insets**: Place the widget at `hotbar`, `top_center`, `top`, `vertical_center`, or `bottom` with automatic shifting for left or right main hand, the offhand slot, and the hotbar attack indicator. Bossbars, status effect icons, and subtitles automatically move out of the way so nothing overlaps. ([#1](https://github.com/MarrowMC/ukusarmorhud/pull/1))
+- **Low-Durability Warnings and Break Sound**: Track remaining durability as a bar, exact number, or percentage on armor, offhand, and your selected main-hand slot (with a 1 px black outline). Low-durability gear shows the bobbing `warn.png` icon and plays `ukus-armor-hud:armor_breaking` with the `Armor Breaking` subtitle when worn down. ([#1](https://github.com/MarrowMC/ukusarmorhud/pull/1))
+- **Rebindable Toggle Key and Live Config Screen**: Bind `Toggle Armor Hud` in `Options -> Controls -> Key Binds` to switch the HUD on or off with colored actionbar feedback, or run `/armorhud` to adjust all 22 options in a 3-tab Minecraft-styled screen with live preview. ([#1](https://github.com/MarrowMC/ukusarmorhud/pull/1))
 
-### HUD and Configuration
+### HUD & Rendering
 
 #### Improvements
 
-- Added all 22 `ArmorHudConfig` options persisted in `config/ukusarmorhud.bcfg` with fail-closed parsing and bounds sanitization.
-- Added armor, elytra (including broken elytra), dyed leather, armor trim, and unbreakable-item rendering with `bar`, `numeric`, and `percentage` durability modes, `warn.png` bobbing, and independent offhand and outlined main-hand overlays.
-- Added a native 3-tab `kit_vanilla` config screen (`Style`, `Position`, `Warning`) with live draft preview, two-step `Escape`, and `/ukusarmorhud` and `/armorhud` client commands.
-- Registered `ukus-armor-hud:armor_breaking` (`TBL_SOUND`) and `ukus-armor-hud:toggle` (`TBL_KEYBIND`) with upstream `assets/ukus-armor-hud/` resources (excluding Mojang-derived `icon.png`).
+- Added clean-room, zero-allocation layout, filtering, durability formatting, and 48-bit `JavaRandom` bobbing for upstream `uku3lig/armor-hud` `0.15.0+mc26.4` parity, covering all 4 armor slots, elytra and broken elytra, unbreakable items, `bar`/`numeric`/`percentage` modes, `warn.png` bobbing, independent offhand overlays, and 4-way outlined main-hand durability text. ([`c7f8515`](https://github.com/MarrowMC/ukusarmorhud/commit/c7f85155c4e10636c0fb3e6486600db53764ef30))
+- Moved HUD rendering onto `on_hud_phase` (`.HudPhase`) at `HUD_PHASE_POST_HOTBAR` and `HUD_PHASE_POST_HOTBAR_DECORATIONS` (requires Marrow `v0.3.7+` / `0bf3194f+`, `SDK_SCHEMA_HASH = 0x0FDF12AB58B9DC26`), keeping `on_hud_2d` strictly for the config screen and `Ui.region` HUD exclusion bounds. ([#1](https://github.com/MarrowMC/ukusarmorhud/pull/1))
+- Wired real vanilla `Hotbar`, `Rounded Corners`, and `Rounded` slot chrome plus empty-slot armor icons (`container/slot/{helmet,chestplate,leggings,boots}`) via `Ui.sprite` and 90-degree clockwise vertical rotation via `Ui.sprite_ex(..., SPRITE_ROT_90_CW)`, honoring active resource packs with zero bundled Mojang art. ([#1](https://github.com/MarrowMC/ukusarmorhud/pull/1))
+- Wired `marrow.stack_handle_icon_key` and HUD-phase `ItemStack` glint handling so dyed leather, armor trims, animated enchantment glint, and `ENCHANTMENT_GLINT_OVERRIDE` render accurately, with 0 physical-pixel alignment drift at `1280x720` (`guiScale: 2`) and `3440x1440` (`guiScale: 3`). ([#1](https://github.com/MarrowMC/ukusarmorhud/pull/1))
+- Wired `Ui.hud_bars()` and `HudPhaseContext` for left/right `mainHand`, `AttackIndicatorStatus.HOTBAR` cooldown shifting (`23` px), and `Hud.getGuiTicks()`-synced warning bobbing carried across both hotbar phases. ([#1](https://github.com/MarrowMC/ukusarmorhud/pull/1))
+- Added same-frame `Ui.set_hud_inset` updates in `HUD_PHASE_PRE_HUD` for `pushBossbars`, `pushStatusEffectIcons`, and `pushSubtitles`, resetting cleanly when hidden or in `F1`. ([#1](https://github.com/MarrowMC/ukusarmorhud/pull/1))
+
+### Audio & Keybinds
+
+#### Improvements
+
+- Registered `ukus-armor-hud:armor_breaking` (`TBL_SOUND`) and `ukus-armor-hud:toggle` (`TBL_KEYBIND`) with upstream `assets/ukus-armor-hud/` resources (excluding Mojang-derived `icon.png` and `neoforge/`). ([`c7f8515`](https://github.com/MarrowMC/ukusarmorhud/commit/c7f85155c4e10636c0fb3e6486600db53764ef30))
+- Added automatic client-side `ukus-armor-hud:armor_breaking` playback via `Ui.play_client_sound` under `SOUND_SOURCE_PLAYERS` (pitch `0.8` to `1.2`, positioned at the player so the `Armor Breaking` subtitle appears) with no `WorldWrite` capability. ([#1](https://github.com/MarrowMC/ukusarmorhud/pull/1))
+- Wired `Input.keybind_just_pressed` for `Toggle Armor Hud` (default unbound, category `uku's Armor Hud`) with styled `CLIENT_MSG_ACTIONBAR` feedback (`ON` in bold green, `OFF` in bold red), and added the `key.ukus-armor-hud.toggle` translation alias to `assets/ukus-armor-hud/lang/en_us.json` (51 keys total). ([#1](https://github.com/MarrowMC/ukusarmorhud/pull/1))
+
+### Config & Commands
+
+#### Improvements
+
+- Added all 22 `ArmorHudConfig` options persisted in `config/ukusarmorhud.bcfg` with fail-closed parsing and bounds sanitization, plus the native 3-tab `kit_vanilla` config screen (`Style`, `Position`, `Warning`) with live draft preview, hover tooltips, and two-step `Escape`. ([`c7f8515`](https://github.com/MarrowMC/ukusarmorhud/commit/c7f85155c4e10636c0fb3e6486600db53764ef30))
+- Added `CLIENT_MSG_SYSTEM` confirmation messages for `/armorhud reload` and `/armorhud reset` (and `/ukusarmorhud` equivalents), plus live draft preview inside `on_hud_phase` while editing options. ([#1](https://github.com/MarrowMC/ukusarmorhud/pull/1))
+
+**Note:** Unofficial Marrow port of [uku3lig/armor-hud](https://github.com/uku3lig/armor-hud) `0.15.0+mc26.4` (`MIT`, originally [BerdinskiyBear/armor-hud](https://github.com/BerdinskiyBear/armor-hud)), not made by, endorsed by, or affiliated with BerdinskiyBear, uku, or Mojang/Microsoft. See `THIRD_PARTY_NOTICES.md` for full attribution and asset hashes.
+
+**Full Changelog**: https://github.com/MarrowMC/ukusarmorhud/commits/v0.0.1

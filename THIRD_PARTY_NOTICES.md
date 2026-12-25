@@ -23,14 +23,14 @@ uku, AnAwesomGuy, or Mojang/Microsoft.
 
 ## Imported Upstream Static Assets (4 files, MIT)
 
-All four files come verbatim from `common/src/main/resources/assets/ukus-armor-hud/` and retain the exact upstream Minecraft resource namespace `ukus-armor-hud`:
+All four files originate from `common/src/main/resources/assets/ukus-armor-hud/` and retain the exact upstream Minecraft resource namespace `ukus-armor-hud`. Three are verbatim copies; `lang/en_us.json` keeps all 50 upstream keys verbatim and adds 1 alias key (`"key.ukus-armor-hud.toggle": "Toggle Armor Hud"`) matching Marrow's `TBL_KEYBIND` `KeyMapping` name:
 
 | Path | Details | Git blob SHA | SHA-256 |
 |---|---|---|---|
-| `assets/ukus-armor-hud/warn.png` | `8x8` RGBA PNG, original red warning octagon (`!!!`) | `79f7d738d90f66e5f3ca444205d0d8f45eaf9120` | `fa0bf688bceed6010f83babc0f6a43aad5a3d681c294653812d8b4e838f49595` |
-| `assets/ukus-armor-hud/sounds/armor_breaking.ogg` | `7,974` B, Ogg Vorbis stereo `22,050` Hz, `0.337` s (added in `e114219e`; checked against vanilla Minecraft asset indexes `1.7.10`, `1.12`, `17`, `30`, and `36` with no hash match) | `f8ff91ef698e45838caca5c5456f12fd2c655b45` | `17c5af6f36c21665e9c990a15ccb1a609a3f0e9e64a452a5cbf6e8b3e0f0c48e` |
-| `assets/ukus-armor-hud/sounds.json` | `armor_breaking` sound event definition (`category: "player"`, subtitle `armorhud.subtitle.armorBreaking`) | `0e5992c4c3e2a37482585391e39f0b59f3c2c210` | verbatim copy |
-| `assets/ukus-armor-hud/lang/en_us.json` | `50` translation keys (the only locale file present upstream on `26.4`) | `68d64511159f0007b9d2a3f57db4fa7aed266e19` | verbatim copy |
+| `assets/ukus-armor-hud/warn.png` | `8x8` RGBA PNG, original red warning octagon (`!!!`), verbatim | `79f7d738d90f66e5f3ca444205d0d8f45eaf9120` | `fa0bf688bceed6010f83babc0f6a43aad5a3d681c294653812d8b4e838f49595` |
+| `assets/ukus-armor-hud/sounds/armor_breaking.ogg` | `7,974` B, Ogg Vorbis stereo `22,050` Hz, `0.337` s, verbatim (added in `e114219e`; checked against vanilla Minecraft asset indexes `1.7.10`, `1.12`, `17`, `30`, and `36` with no hash match) | `f8ff91ef698e45838caca5c5456f12fd2c655b45` | `17c5af6f36c21665e9c990a15ccb1a609a3f0e9e64a452a5cbf6e8b3e0f0c48e` |
+| `assets/ukus-armor-hud/sounds.json` | `armor_breaking` sound event definition (`category: "player"`, subtitle `armorhud.subtitle.armorBreaking`), verbatim | `0e5992c4c3e2a37482585391e39f0b59f3c2c210` | `698efac0af1ec093e9c4f79a8274b2c214ce330cfc1cb627256f8af3fc387d4d` |
+| `assets/ukus-armor-hud/lang/en_us.json` | `51` translation keys: all `50` upstream keys (from blob `68d64511159f0007b9d2a3f57db4fa7aed266e19`, the only locale upstream on `26.4`) plus `"key.ukus-armor-hud.toggle": "Toggle Armor Hud"` | `7b350d8ece5920a291327e4c735923d2e6db8501` | `8363a5e27b05b9a1213cfcd6e5fdd1538e39d4de115b565aa70b339557d5206b` |
 
 ## Exclusions and Clean-Room Scope
 

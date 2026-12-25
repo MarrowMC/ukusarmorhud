@@ -23,8 +23,12 @@ pub fn pack_item_icon_key(item_hash: u64, meta_id: u32) -> u64 {
     if meta_id == META_ID_EMPTY || meta_id == META_ID_INVALID {
         return item_hash
     }
-    let id28: u32 = content.canonical_fold_id28(item_hash)
-    resource.key_new(resource.ResourceKind.Item, id28, meta_id).bits
+    let sh: marrow.StackHandle = marrow.StackHandle {
+        key: resource.key_from_bits(item_hash)
+        amount: 1i64
+        aux_val: meta_id.to_u64()
+    }
+    marrow.stack_handle_icon_key(sh)
 }
 
 /// Snapshot of one equipped item slot (armor, main hand, or offhand).
@@ -133,10 +137,21 @@ pub fn EquippedItem.same_item_type(a: EquippedItem, b: EquippedItem) -> bool {
 /// via `pack_item_icon_key` and hiding the durability bar when undamaged or unbreakable.
 @budget(max_heap_allocs: 0)
 pub fn EquippedItem.to_item_view(item: EquippedItem) -> marrow.ItemView {
+    item.to_item_view_for_phase(false)
+}
+
+/// Converts `item` to a `marrow.ItemView` for either `HOOK_HUD_PHASE` (`in_hud_phase = true`)
+/// or `HOOK_HUD_2D` (`false`). Inside `HOOK_HUD_PHASE`, stacks with a valid `meta_id` resolve
+/// their full `ItemStack` (including `ENCHANTMENT_GLINT_OVERRIDE`) directly on the host, so
+/// `glint` is only forced when `meta_id` is absent.
+@budget(max_heap_allocs: 0)
+pub fn EquippedItem.to_item_view_for_phase(item: EquippedItem, in_hud_phase: bool) -> marrow.ItemView {
     if item.empty {
         return marrow.item_view_empty()
     }
     let show_bar: bool = item.is_damageable() && item.damage > 0u32
+    let has_meta: bool = item.meta_id != META_ID_EMPTY && item.meta_id != META_ID_INVALID
+    let force_glint: bool = if in_hud_phase && has_meta { false } else { item.glint }
     marrow.ItemView {
         id: ""
         nbt_hash: 0u64
@@ -144,7 +159,7 @@ pub fn EquippedItem.to_item_view(item: EquippedItem) -> marrow.ItemView {
         max_damage: if show_bar { item.max_damage } else { 0u32 }
         damage: if show_bar { item.damage } else { 0u32 }
         cooldown01: 0.0f32
-        glint: item.glint
+        glint: force_glint
         is_fluid: false
         key: pack_item_icon_key(item.item_hash, item.meta_id)
         count_i64: 0i64
@@ -236,15 +251,15 @@ pub struct HudEnv {
     pub gui_h: i32
     /// Font line height in logical GUI pixels (`9` for vanilla `Font`).
     pub line_height: i32
-    /// Player dominant arm (`HumanoidArm.Right` default pending `GAP-UAH-04`).
+    /// Camera player's dominant arm (`LivingEntity.getMainArm()`).
     pub main_arm: HumanoidArm
-    /// `Options.attackIndicator()` (`Crosshair` default pending `GAP-UAH-04`).
+    /// Vanilla `Options.attackIndicator()` setting.
     pub attack_indicator: AttackIndicatorStatus
-    /// `Player.getAttackStrengthScale(0.0f)` in `[0.0, 1.0]` (`1.0` default pending `GAP-UAH-04`).
+    /// `Player.getAttackStrengthScale(0.0f)` clamped to `[0.0, 1.0]`.
     pub attack_strength_scale: f32
     /// Optional compatibility opacity and bottom safe-area inset.
     pub compat: ModCompat
-    /// Unpaused HUD tick counter (`Hud.getGuiTicks()` pending `GAP-UAH-04`).
+    /// Unpaused vanilla `Hud.getGuiTicks()` counter.
     pub gui_ticks: i32
 }
 
@@ -259,6 +274,37 @@ pub fn HudEnv.defaults(gui_w: i32, gui_h: i32, gui_ticks: i32) -> HudEnv {
         main_arm: .Right
         attack_indicator: .Crosshair
         attack_strength_scale: 1.0f32
+        compat: ModCompat.noop()
+        gui_ticks: gui_ticks
+    }
+}
+
+/// Builds a `HudEnv` from a live `marrow.HudBarsInfo` snapshot, overriding
+/// `(gui_w, gui_h, gui_ticks)` when provided by an active `HudPhaseContext`.
+@budget(max_heap_allocs: 0)
+pub fn HudEnv.from_bars(
+    bars: marrow.HudBarsInfo,
+    gui_w: i32,
+    gui_h: i32,
+    gui_ticks: i32,
+    line_height: i32,
+) -> HudEnv {
+    let atk: f32 = if !std.f32.is_finite(bars.attack_strength_scale) {
+        1.0f32
+    } else if bars.attack_strength_scale < 0.0f32 {
+        0.0f32
+    } else if bars.attack_strength_scale > 1.0f32 {
+        1.0f32
+    } else {
+        bars.attack_strength_scale
+    }
+    HudEnv {
+        gui_w: if gui_w > 0i32 { gui_w } else { bars.gui_width }
+        gui_h: if gui_h > 0i32 { gui_h } else { bars.gui_height }
+        line_height: if line_height > 0i32 { line_height } else { VANILLA_LINE_HEIGHT }
+        main_arm: HumanoidArm.from_sdk(bars.main_arm)
+        attack_indicator: AttackIndicatorStatus.from_sdk(bars.attack_indicator)
+        attack_strength_scale: atk
         compat: ModCompat.noop()
         gui_ticks: gui_ticks
     }
@@ -519,6 +565,16 @@ pub struct OverlayPushOffsets {
     pub status_effects_down: i32
     /// Upward shift in logical GUI pixels for `SubtitleOverlay` (`>= 0`).
     pub subtitles_up: i32
+}
+
+/// Returns zeroed `OverlayPushOffsets`.
+@budget(max_heap_allocs: 0)
+pub fn OverlayPushOffsets.zero() -> OverlayPushOffsets {
+    OverlayPushOffsets {
+        bossbar_down: 0i32
+        status_effects_down: 0i32
+        subtitles_up: 0i32
+    }
 }
 
 /// Computes the three vanilla HUD overlay push offsets for the current config and widget bounds.
@@ -805,31 +861,48 @@ pub fn BreakSoundTracker.step(mut tr: BreakSoundTracker, cfg: Config, equip: Pla
     false
 }
 
-/// Formats the toggle keybind overlay message matching `Ukutils.registerToggleBind`
-/// (`"<base_msg> ON"` or `"<base_msg> OFF"`).
+/// Formats the plain toggle message (`"<base_msg> ON"` or `"<base_msg> OFF"`) for logs.
 pub fn format_toggle_message(base_msg: str, enabled: bool) -> str {
     let out: str = base_msg.clone()
     out.push(if enabled { " ON" } else { " OFF" })
     out
 }
 
-/// Returns `true` when the armor HUD and hand durability overlays should render on the
-/// current frame.
+/// Formats the styled actionbar toggle message matching upstream `Ukutils.registerToggleBind`
+/// (bold green `ON` or bold red `OFF` appended after a space).
+pub fn format_toggle_message_styled(base_msg: str, state_label: str, enabled: bool) -> str {
+    let out: str = base_msg.clone()
+    out.push(if enabled { " §a§l" } else { " §c§l" })
+    out.push(state_label)
+    out
+}
+
+/// Returns `true` when the armor HUD and hand durability overlays should render inside
+/// `HOOK_HUD_PHASE` (matching upstream `ArmorHudRenderer.drawArmorHud` and `renderMainAndOffhand`).
 ///
-/// Note on `pause_open || screen_open`: while `HOOK_HUD_2D` submits at `POST_GUI`
-/// (above vanilla `Screen` blur, `ChatScreen`, and `PauseScreen`), overlays must be
-/// suppressed while a vanilla screen is open to prevent leaking on top of screens.
-/// Once Marrow adds HUD-phase rendering (`GAP-UAH-03`), `screen_open` suppression is removed.
+/// Because `HOOK_HUD_PHASE` replays directly onto `GuiGraphicsExtractor` inside
+/// `Hud.extractRenderState`, the HUD stays visible behind `PauseScreen` blur, `ChatScreen`,
+/// and toasts, and hides only when disabled, `F1`-hidden, the camera entity is not a player,
+/// or the player is in Spectator mode.
 @budget(max_heap_allocs: 0)
 pub fn should_draw_hud(
     cfg: Config,
     hud_hidden: bool,
-    pause_open: bool,
-    screen_open: bool,
+    camera_is_player: bool,
+    spectator: bool,
     game_mode: u8,
 ) -> bool {
-    if !cfg.enabled || hud_hidden || pause_open || screen_open {
+    if !cfg.enabled || hud_hidden || !camera_is_player || spectator {
         return false
     }
     game_mode != marrow.GAME_MODE_SPECTATOR && game_mode != marrow.GAME_MODE_UNKNOWN
+}
+
+/// Convenience wrapper evaluating `should_draw_hud` from a `marrow.HudBarsInfo` snapshot.
+@budget(max_heap_allocs: 0)
+pub fn should_draw_hud_for_bars(cfg: Config, bars: marrow.HudBarsInfo, game_mode: u8) -> bool {
+    let hidden: bool = (bars.flags & marrow.HUD_BAR_FLAG_HUD_HIDDEN) != 0u32
+    let cam_player: bool = (bars.flags & marrow.HUD_BAR_FLAG_CAMERA_IS_PLAYER) != 0u32
+    let spec: bool = (bars.flags & marrow.HUD_BAR_FLAG_SPECTATOR) != 0u32
+    should_draw_hud(cfg, hidden, cam_player, spec, game_mode)
 }

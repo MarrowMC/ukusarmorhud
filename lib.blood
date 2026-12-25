@@ -125,6 +125,12 @@ pub enum HumanoidArm {
     Right
 }
 
+/// Converts a `marrow.MAIN_ARM_*` byte from `HudBarsInfo` into `HumanoidArm`.
+@budget(max_heap_allocs: 0)
+pub fn HumanoidArm.from_sdk(raw: u8) -> HumanoidArm {
+    if raw == marrow.MAIN_ARM_LEFT { .Left } else { .Right }
+}
+
 /// Vanilla attack indicator display mode, matching `net.minecraft.client.AttackIndicatorStatus`.
 @derive(Copy, Eq)
 pub enum AttackIndicatorStatus {
@@ -134,6 +140,18 @@ pub enum AttackIndicatorStatus {
     Crosshair
     /// Attack indicator drawn next to the hotbar on the main-arm side.
     Hotbar
+}
+
+/// Converts a `marrow.ATTACK_INDICATOR_*` byte from `HudBarsInfo` into `AttackIndicatorStatus`.
+@budget(max_heap_allocs: 0)
+pub fn AttackIndicatorStatus.from_sdk(raw: u8) -> AttackIndicatorStatus {
+    if raw == marrow.ATTACK_INDICATOR_OFF {
+        .Off
+    } else if raw == marrow.ATTACK_INDICATOR_HOTBAR {
+        .Hotbar
+    } else {
+        .Crosshair
+    }
 }
 
 /// Optional HUD compatibility parameters matching upstream `ModCompat`.
@@ -308,6 +326,22 @@ pub fn JavaRandom.next_int(mut rng: JavaRandom, bound: i32) -> i32 {
         guard += 1u32
     }
     r
+}
+
+/// Returns a uniformly distributed `f32` in `[0.0, 1.0)`, matching `BitRandomSource.nextFloat()`.
+@budget(max_heap_allocs: 0)
+pub fn JavaRandom.next_float(mut rng: JavaRandom) -> f32 {
+    rng.next_bits(24u32).to_f32() * (1.0f32 / 16_777_216.0f32)
+}
+
+/// Computes an adult player's voice pitch in `[0.8, 1.2]`, matching
+/// Minecraft `26.4.1` `LivingEntity.getVoicePitch()`: `(nextFloat() - nextFloat()) * 0.2f + 1.0f`.
+@budget(max_heap_allocs: 0)
+pub fn next_voice_pitch(mut rng: JavaRandom) -> f32 {
+    let a: f32 = rng.next_float()
+    let b: f32 = rng.next_float()
+    let p: f32 = (a - b) * 0.2f32 + 1.0f32
+    if p < 0.8f32 { 0.8f32 } else if p > 1.2f32 { 1.2f32 } else { p }
 }
 
 @budget(max_heap_allocs: 0)

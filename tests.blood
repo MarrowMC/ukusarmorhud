@@ -516,6 +516,44 @@ test "warning_bob_rng_and_commands_and_mcnt_registration" {
     assert parse_client_command("gamemode survival") == .Ignore
     assert format_toggle_message("Armor Hud toggled", true) == "Armor Hud toggled ON"
     assert format_toggle_message("Armor Hud toggled", false) == "Armor Hud toggled OFF"
+    assert format_toggle_message_styled("Armor Hud toggled", "ON", true) == "Armor Hud toggled §a§lON"
+    assert format_toggle_message_styled("Armor Hud toggled", "OFF", false) == "Armor Hud toggled §c§lOFF"
+
+    // Voice pitch matches LivingEntity.getVoicePitch() in [0.8, 1.2].
+    let prng: JavaRandom = JavaRandom.from_seed(999i64)
+    let pi: u32 = 0u32
+    while pi < 100u32 {
+        let p: f32 = next_voice_pitch(mut prng)
+        assert p >= 0.8f32 && p <= 1.2f32
+        pi += 1u32
+    }
+
+    // SDK enum conversions and HudEnv.from_bars.
+    assert HumanoidArm.from_sdk(marrow.MAIN_ARM_LEFT) == HumanoidArm.Left
+    assert HumanoidArm.from_sdk(marrow.MAIN_ARM_RIGHT) == HumanoidArm.Right
+    assert AttackIndicatorStatus.from_sdk(marrow.ATTACK_INDICATOR_OFF) == AttackIndicatorStatus.Off
+    assert AttackIndicatorStatus.from_sdk(marrow.ATTACK_INDICATOR_CROSSHAIR) == AttackIndicatorStatus.Crosshair
+    assert AttackIndicatorStatus.from_sdk(marrow.ATTACK_INDICATOR_HOTBAR) == AttackIndicatorStatus.Hotbar
+    let bars: marrow.HudBarsInfo = marrow.hud_bars_info_default()
+    bars.main_arm = marrow.MAIN_ARM_LEFT
+    bars.attack_indicator = marrow.ATTACK_INDICATOR_HOTBAR
+    bars.attack_strength_scale = 0.4f32
+    let env_b: HudEnv = HudEnv.from_bars(bars, 1147i32, 480i32, 77i32, 9i32)
+    assert env_b.main_arm == HumanoidArm.Left
+    assert env_b.attack_indicator == AttackIndicatorStatus.Hotbar
+    assert env_b.gui_w == 1147i32 && env_b.gui_h == 480i32 && env_b.gui_ticks == 77i32
+    assert should_draw_hud_for_bars(Config.defaults(), bars, marrow.GAME_MODE_SURVIVAL)
+    // Screen/chat open stays visible in HOOK_HUD_PHASE (drawn behind screen blur/chat).
+    bars.flags = bars.flags | marrow.HUD_BAR_FLAG_SCREEN_OPEN | marrow.HUD_BAR_FLAG_CHAT_OPEN
+    assert should_draw_hud_for_bars(Config.defaults(), bars, marrow.GAME_MODE_SURVIVAL)
+    // Non-player camera hides HUD.
+    bars.flags = bars.flags & (~marrow.HUD_BAR_FLAG_CAMERA_IS_PLAYER)
+    assert !should_draw_hud_for_bars(Config.defaults(), bars, marrow.GAME_MODE_SURVIVAL)
+    // In-phase ItemView defers glint to host meta_id when present, forces glint when meta_id is absent.
+    let iv_phase_meta: marrow.ItemView = mk_item(3u32, 0xBEEFu32, 0u32, 100u32, false, true).to_item_view_for_phase(true)
+    assert !iv_phase_meta.glint
+    let iv_phase_plain: marrow.ItemView = mk_item(3u32, 0u32, 0u32, 100u32, false, true).to_item_view_for_phase(true)
+    assert iv_phase_plain.glint
 
     // Extras side flips away from the hotbar when anchored to it, and inward otherwise.
     let ec: Config = Config.defaults()
@@ -555,7 +593,8 @@ priv fn hot_path_zero_alloc_probe(cfg: Config, env: HudEnv, eq: PlayerEquipment,
     let bob: i32 = compute_warning_bob_offset(mut rng, cfg.warning_bob_intensity)
     let _col: u32 = durability_bar_color_rgba(eq.armor[0u64].damage, eq.armor[0u64].max_damage)
     let _snd: bool = tr.step(cfg, eq)
-    let _ok: bool = should_draw_hud(cfg, false, false, false, marrow.GAME_MODE_SURVIVAL)
+    let _ok: bool = should_draw_hud(cfg, false, true, false, marrow.GAME_MODE_SURVIVAL)
+    let _pitch: f32 = next_voice_pitch(mut rng)
     match r {
         .Some(rc) => {
             let plan: ChromeBlitPlan = plan_slot_chrome(cfg.style, cfg.orientation, vis.len, rc)

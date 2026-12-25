@@ -10,18 +10,30 @@ pub struct LiveState {
     pub config: Config
     /// `true` once `config` has been loaded from `marrow.Save`.
     pub config_loaded: bool
-    /// Cached host `hud.hidden` (F1) flag.
+    /// Cached host `hud.hidden` (F1) flag (used before the first `HudBarsInfo` snapshot).
     pub hud_hidden: bool
     /// Cached host `ui.mc_pause_screen` flag.
     pub pause_screen_open: bool
     /// `true` while a local player was present on the previous client tick (detects world exit).
     pub in_world: bool
-    /// Monotonic client tick counter (used for warning bob until `GAP-UAH-04` exposes `Hud.getGuiTicks()`).
+    /// Fallback client tick counter used only before `Ui.hud_bars()` publishes `gui_ticks`.
     pub client_ticks: i32
+    /// Per-frame warning-bob PRNG carried from `POST_HOTBAR` into `POST_HOTBAR_DECORATIONS`.
+    pub frame_rng: JavaRandom
+    /// `gui_ticks` value for which `frame_rng` was seeded on `POST_HOTBAR`.
+    pub frame_rng_tick: i32
+    /// `true` once `POST_HOTBAR` seeded `frame_rng` for the current frame.
+    pub frame_rng_valid: bool
+    /// PRNG for `LivingEntity.getVoicePitch()` variation on `armor_breaking` playback.
+    pub sound_rng: JavaRandom
     /// Per-slot tracker for `ukus-armor-hud:armor_breaking`.
     pub break_sound: BreakSoundTracker
-    /// Count of break-sound triggers detected this session (playback pending `GAP-UAH-06`).
+    /// Count of `armor_breaking` sound triggers emitted this session.
     pub break_sound_triggers: u64
+    /// Last vertical HUD inset offsets pushed via `Ui.set_hud_inset`.
+    pub last_insets: OverlayPushOffsets
+    /// `true` when `last_insets` must be pushed even if unchanged (after init/reload/reset).
+    pub insets_dirty: bool
     /// Session-only in-game config screen state (never persisted).
     pub config_screen: ConfigScreenState
 }
@@ -41,8 +53,14 @@ pub fn LiveState.new() -> LiveState {
         pause_screen_open: false
         in_world: false
         client_ticks: 0i32
+        frame_rng: JavaRandom.from_hud_ticks(0i32)
+        frame_rng_tick: 0i32
+        frame_rng_valid: false
+        sound_rng: JavaRandom.from_seed(0x5541_4855_44i64)
         break_sound: BreakSoundTracker.new()
         break_sound_triggers: 0u64
+        last_insets: OverlayPushOffsets.zero()
+        insets_dirty: true
         config_screen: ConfigScreenState.new()
     }
 }
@@ -51,8 +69,11 @@ pub fn LiveState.new() -> LiveState {
 pub fn LiveState.reset_session(mut st: LiveState) {
     st.in_world = false
     st.client_ticks = 0i32
+    st.frame_rng_valid = false
     st.break_sound.reset()
     st.break_sound_triggers = 0u64
+    st.last_insets = OverlayPushOffsets.zero()
+    st.insets_dirty = true
     st.config_screen.reset()
 }
 

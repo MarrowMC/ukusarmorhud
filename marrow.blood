@@ -15,6 +15,7 @@ Mod {
         .Init,
         .Shutdown,
         .ClientTick,
+        .HudPhase,
         .Hud2d,
         .Input,
         .ConfigReload,
