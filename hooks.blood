@@ -291,13 +291,13 @@ pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Ass
         }
     }
 
-    // Reconcile if vanilla/host closed MarrowScreen externally.
+    // Reconcile if vanilla/host closed or replaced our MarrowScreen externally.
     if sl[0u64].config_screen.open {
         let host_open: bool = marrow.Ui.gui_screen_open()
         let sid: u32 = marrow.Ui.gui_screen_id()
-        if host_open && (sid == CONFIG_SCREEN_ID.to_u32() || sid == 0u32) && !sl[0u64].pause_screen_open {
+        if host_open && sid == CONFIG_SCREEN_ID.to_u32() && !sl[0u64].pause_screen_open {
             sl[0u64].config_screen.host_seen_open = true
-        } else if sl[0u64].config_screen.host_seen_open {
+        } else if sl[0u64].config_screen.host_seen_open || (host_open && sid != 0u32) {
             sl[0u64].config_screen.reset()
             sl[0u64].insets_dirty = true
         } else if sl[0u64].config_screen.open_grace_ticks > 0u8 {
@@ -357,8 +357,21 @@ pub fn on_client_command() needs { marrow.Core, marrow.Ui, marrow.Assets, marrow
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn is_own_config_screen() -> bool needs { marrow.Ui } {
+    marrow.Ui.gui_screen_open() && marrow.Ui.gui_screen_id() == CONFIG_SCREEN_ID.to_u32()
+}
+
+priv fn close_own_config_screen(mut st: LiveState) needs { marrow.Ui } {
+    st.config_screen.reset()
+    st.insets_dirty = true
+    if is_own_config_screen() {
+        let _closed: bool = marrow.Ui.close_local_screen()
+    }
+}
+
 priv fn handle_escape(mut st: LiveState) needs { marrow.Ui } {
-    if !st.config_screen.open {
+    if !st.config_screen.open || !is_own_config_screen() {
         return
     }
     // Two-step Escape: first press blurs a focused text input; second closes the screen.
@@ -368,9 +381,7 @@ priv fn handle_escape(mut st: LiveState) needs { marrow.Ui } {
         marrow.Ui.set_focus(0u64)
         return
     }
-    st.config_screen.reset()
-    st.insets_dirty = true
-    let _closed: bool = marrow.Ui.close_local_screen()
+    close_own_config_screen(mut st)
 }
 
 /// Client input hook (`.Input`). Applies two-step `Escape` while the config screen is open.
@@ -383,8 +394,9 @@ pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui } {
     }
     defer release_state(move lease)
     let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
-    if sl[0u64].config_screen.open {
+    if sl[0u64].config_screen.open && is_own_config_screen() {
         handle_escape(mut sl[0u64])
+        marrow.Core.cancel_event()
     }
 }
 
@@ -469,6 +481,18 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.Assets, 
     let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
 
     if sl[0u64].config_screen.open {
+        if !is_own_config_screen() {
+            let sid: u32 = marrow.Ui.gui_screen_id()
+            if sl[0u64].config_screen.host_seen_open
+                || (marrow.Ui.gui_screen_open() && sid != 0u32)
+                || sl[0u64].config_screen.open_grace_ticks == 0u8
+            {
+                sl[0u64].config_screen.reset()
+                sl[0u64].insets_dirty = true
+            }
+            return
+        }
+        sl[0u64].config_screen.host_seen_open = true
         if marrow.Input.key_just_pressed(marrow.KEY_ESCAPE) {
             if !sl[0u64].config_screen.escape_consumed {
                 handle_escape(mut sl[0u64])
@@ -488,13 +512,10 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.Assets, 
                 sl[0u64].config = saved
                 sl[0u64].insets_dirty = true
                 save_config(saved)
-                sl[0u64].config_screen.reset()
-                let _closed: bool = marrow.Ui.close_local_screen()
+                close_own_config_screen(mut sl[0u64])
             },
             .CancelAndClose => {
-                sl[0u64].config_screen.reset()
-                sl[0u64].insets_dirty = true
-                let _closed: bool = marrow.Ui.close_local_screen()
+                close_own_config_screen(mut sl[0u64])
             },
         }
         return
