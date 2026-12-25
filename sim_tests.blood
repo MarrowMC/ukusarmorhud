@@ -502,6 +502,9 @@ test "sim_keybind_toggle_commands_messages_escape_and_disconnect" {
         }
     }
 
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.event_cancelled = false
+    })
     marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
     provide { marrow.SimHost(sim) } {
         on_input()
@@ -511,7 +514,68 @@ test "sim_keybind_toggle_commands_messages_escape_and_disconnect" {
             assert !sl[0u64].config_screen.any_input_focused
             release_state(move lease)
         }
+    }
+    let esc1_cancelled: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool {
+        let c: bool = s.event_cancelled
+        s.event_cancelled = false
+        c
+    })
+    assert esc1_cancelled
+    provide { marrow.SimHost(sim) } {
         on_input()
+        if try_claim_state() is .Some(lease) {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+            assert !sl[0u64].config_screen.open
+            release_state(move lease)
+        }
+    }
+    let esc2_cancelled: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool {
+        s.event_cancelled
+    })
+    assert esc2_cancelled
+
+    // 4b. Foreign MarrowScreen or vanilla screen (id 0) replacing CONFIG_SCREEN_ID is never closed or cancelled.
+    marrow.sim_advance_frame(sim)
+    marrow.sim_set_gui_screen(sim, false, 0u32)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.current_command_text = "armorhud"
+        s.event_cancelled = false
+    })
+    provide { marrow.SimHost(sim) } {
+        on_client_command()
+        on_client_tick()
+    }
+    marrow.sim_set_gui_screen(sim, true, 0x4D54u32)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.event_cancelled = false
+    })
+    marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+    provide { marrow.SimHost(sim) } {
+        on_input()
+        on_hud_2d()
+        if try_claim_state() is .Some(lease) {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+            assert !sl[0u64].config_screen.open
+            release_state(move lease)
+        }
+    }
+    let (f_open, f_sid, f_cancel): (bool, u32, bool) = std.sync.Shared.with_mutex<marrow.SimState, (bool, u32, bool)>(sim, |mut s: marrow.SimState| -> (bool, u32, bool) {
+        (s.gui_screen_open, s.gui_screen_id, s.event_cancelled)
+    })
+    assert f_open && f_sid == 0x4D54u32 && !f_cancel
+
+    marrow.sim_advance_frame(sim)
+    marrow.sim_set_gui_screen(sim, false, 0u32)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.current_command_text = "armorhud"
+    })
+    provide { marrow.SimHost(sim) } {
+        on_client_command()
+        on_client_tick()
+    }
+    marrow.sim_set_gui_screen(sim, true, 0u32)
+    provide { marrow.SimHost(sim) } {
+        on_client_tick()
         if try_claim_state() is .Some(lease) {
             let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
             assert !sl[0u64].config_screen.open
