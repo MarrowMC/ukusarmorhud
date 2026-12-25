@@ -21,6 +21,9 @@ namespace ukusarmorhud
 //   open, or publishes the widget's HUD exclusion rectangle for other Marrow overlays.
 // - `.ClientCommand` (`on_client_command`): handles `/ukusarmorhud` and `/armorhud`
 //   (`config`, `toggle`, `reload`, `reset`) locally with client-only feedback.
+// - `.ScreenLifecycle` (`on_screen_lifecycle`): opens the config screen over
+//   `TitleScreen`, `PauseScreen`, or Mod Menu on `SCREEN_EVENT_OPEN_CONFIG`, and
+//   clears session-only screen state on external `SCREEN_EVENT_CLOSE`.
 
 /// Parsed client-side `/ukusarmorhud` or `/armorhud` command.
 @derive(Copy, Eq)
@@ -231,9 +234,17 @@ pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Ass
     // Detect world exit / disconnect so no ghost screen, stale inset, or stale
     // break-sound snapshot carries across worlds.
     let .Some(vitals) = marrow.WorldRead.player_vitals(marrow.LOCAL_PLAYER_ID) else {
-        if sl[0u64].in_world || sl[0u64].config_screen.open || sl[0u64].config_screen.pending_open {
+        if sl[0u64].in_world {
             apply_hud_insets(mut sl[0u64], OverlayPushOffsets.zero())
             sl[0u64].reset_session()
+        } else {
+            if sl[0u64].config_screen.pending_open {
+                sl[0u64].config_screen.pending_open = false
+                sl[0u64].config_screen.pending_ticks = 0u8
+            }
+            // Keep a config screen opened from Mod Menu on the Title Screen alive
+            // while still reconciling external close or replacement.
+            reconcile_config_screen(mut sl[0u64])
         }
         return
     }
@@ -292,21 +303,7 @@ pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Ass
     }
 
     // Reconcile if vanilla/host closed or replaced our MarrowScreen externally.
-    if sl[0u64].config_screen.open {
-        let host_open: bool = marrow.Ui.gui_screen_open()
-        let sid: u32 = marrow.Ui.gui_screen_id()
-        if host_open && sid == CONFIG_SCREEN_ID.to_u32() && !sl[0u64].pause_screen_open {
-            sl[0u64].config_screen.host_seen_open = true
-        } else if sl[0u64].config_screen.host_seen_open || (host_open && sid != 0u32) {
-            sl[0u64].config_screen.reset()
-            sl[0u64].insets_dirty = true
-        } else if sl[0u64].config_screen.open_grace_ticks > 0u8 {
-            sl[0u64].config_screen.open_grace_ticks -= 1u8
-        } else {
-            sl[0u64].config_screen.reset()
-            sl[0u64].insets_dirty = true
-        }
-    }
+    reconcile_config_screen(mut sl[0u64])
 }
 
 /// Client command hook (`.ClientCommand`). Handles `/ukusarmorhud` and `/armorhud`
@@ -360,6 +357,81 @@ pub fn on_client_command() needs { marrow.Core, marrow.Ui, marrow.Assets, marrow
 @budget(max_heap_allocs: 0)
 priv fn is_own_config_screen() -> bool needs { marrow.Ui } {
     marrow.Ui.gui_screen_open() && marrow.Ui.gui_screen_id() == CONFIG_SCREEN_ID.to_u32()
+}
+
+priv fn reconcile_config_screen(mut st: LiveState) needs { marrow.Ui } {
+    if !st.config_screen.open {
+        return
+    }
+    if is_own_config_screen() {
+        st.config_screen.host_seen_open = true
+    } else if st.config_screen.host_seen_open {
+        st.config_screen.reset()
+        st.insets_dirty = true
+    } else if st.config_screen.open_grace_ticks > 0u8 {
+        st.config_screen.open_grace_ticks -= 1u8
+    } else {
+        st.config_screen.reset()
+        st.insets_dirty = true
+    }
+}
+
+priv fn try_open_config_screen_over_menu(mut st: LiveState, in_world: bool) -> bool needs { marrow.Ui, marrow.Save } {
+    let flags: u32 = if in_world {
+        marrow.SCREEN_FLAG_ALLOW_OVER_MENU | marrow.SCREEN_FLAG_PAUSE | marrow.SCREEN_FLAG_MENU_BG
+    } else {
+        marrow.SCREEN_FLAG_ALLOW_OVER_MENU | marrow.SCREEN_FLAG_MENU_BG
+    }
+    if !marrow.Ui.open_local_screen_ex(CONFIG_SCREEN_ID, flags) {
+        return false
+    }
+    let loaded: Config = load_config()
+    st.config = loaded
+    st.config_loaded = true
+    st.config_screen.begin_open(loaded)
+    if is_own_config_screen() {
+        st.config_screen.host_seen_open = true
+    }
+    st.insets_dirty = true
+    true
+}
+
+/// Screen lifecycle hook (`.ScreenLifecycle`). Opens the 3-tab config screen on
+/// `SCREEN_EVENT_OPEN_CONFIG` (for Mod Menu and `Ui.open_mod_config("ukusarmorhud")`)
+/// and discards session-only screen state on external `SCREEN_EVENT_CLOSE`.
+pub fn on_screen_lifecycle() needs { marrow.Core, marrow.Ui, marrow.Save } {
+    let .Some(ev) = marrow.Ui.screen_event() else {
+        return
+    }
+    if ev.kind == marrow.SCREEN_EVENT_OPEN_CONFIG {
+        let target: str = marrow.Core.command_text()
+        let self_hash: u64 = std.hash.xxh64(MOD_ID, 0u64)
+        let is_self: bool = (target.is_empty() && ev.target_mod_hash == 0u64)
+            || target == MOD_ID
+            || ev.target_mod_hash == self_hash
+        if !is_self {
+            return
+        }
+        let .Some(lease) = claim_state() else {
+            return
+        }
+        defer release_state(move lease)
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        let in_world: bool = (ev.flags & marrow.SCREEN_EV_IN_WORLD) != 0u32
+        let _opened: bool = try_open_config_screen_over_menu(mut sl[0u64], in_world)
+        return
+    }
+    if ev.kind == marrow.SCREEN_EVENT_CLOSE {
+        let .Some(lease) = try_claim_state() else {
+            return
+        }
+        defer release_state(move lease)
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        if sl[0u64].config_screen.open && sl[0u64].config_screen.host_seen_open && !is_own_config_screen() {
+            sl[0u64].config_screen.reset()
+            sl[0u64].insets_dirty = true
+        }
+    }
 }
 
 priv fn close_own_config_screen(mut st: LiveState) needs { marrow.Ui } {
@@ -482,9 +554,7 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.Assets, 
 
     if sl[0u64].config_screen.open {
         if !is_own_config_screen() {
-            let sid: u32 = marrow.Ui.gui_screen_id()
             if sl[0u64].config_screen.host_seen_open
-                || (marrow.Ui.gui_screen_open() && sid != 0u32)
                 || sl[0u64].config_screen.open_grace_ticks == 0u8
             {
                 sl[0u64].config_screen.reset()

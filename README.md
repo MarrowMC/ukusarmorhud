@@ -12,12 +12,12 @@ written in Blood for standalone vanilla Minecraft `26.4.1`.
 
 ## Status
 
-`v0.0.2` pre-release: **100% functional parity** (`51/51` items done, `2`
-Fabric-only interop items N/A; see [`PARITY.md`](./PARITY.md)) with upstream
+`v0.0.2` pre-release: **100% functional parity** (`52/52` items done, `1`
+Fabric-only interop item N/A; see [`PARITY.md`](./PARITY.md)) with upstream
 `0.15.0+mc26.4` on standalone vanilla Minecraft `26.4.1`.
 
-Requires Marrow `v0.3.8+` (`SDK_SCHEMA_HASH = 0xEFD215AE648041DD`,
-manifest `sdk: "^0.3.8"`).
+Requires Marrow `v0.3.8+` (verified on Marrow `v0.3.9`,
+`SDK_SCHEMA_HASH = 0x4300B5E946B6B30F`, manifest `sdk: "^0.3.8"`).
 
 ## Features
 
@@ -39,6 +39,7 @@ Client-side only (never sent to the server):
 - `/armorhud toggle` or `/ukusarmorhud toggle`: toggle `enabled`, save, and display actionbar feedback.
 - `/armorhud reload` or `/ukusarmorhud reload`: reload `config/ukusarmorhud.bcfg`.
 - `/armorhud reset` or `/ukusarmorhud reset`: reset all 22 options to defaults and save.
+- **Mod Menu:** Click **Configure** on uku's Armor HUD in Mod Menu (from either the Title Screen or the Pause Menu) to open the 3-tab config screen and return cleanly to Mod Menu on **Done**, **Cancel**, or `Escape`.
 - **Keybind:** `Options -> Controls -> Key Binds -> uku's Armor Hud -> Toggle Armor Hud` (default: unbound).
 
 ## License and Attribution

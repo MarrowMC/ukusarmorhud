@@ -2,14 +2,28 @@
 
 All notable changes to this unofficial Marrow port of uku's Armor HUD are documented in this file.
 
-## 2026-12-25 v0.0.2
+## 2026-12-26 v0.0.2
 
-### Bug fixes
+### Highlights
 
-- The config screen no longer draws over, takes keys from, or closes the screen of another mod or a Minecraft screen that replaced it. ([#2](https://github.com/MarrowMC/ukusarmorhud/pull/2))
-- `Escape` in a text field of the config screen only leaves the field. The screen closes with the second press. ([#2](https://github.com/MarrowMC/ukusarmorhud/pull/2))
+- **Mod Menu Integration**: Open the 3-tab uku's Armor HUD config screen straight from Mod Menu's Configure button on both the Title Screen and the Pause Menu, and return cleanly to Mod Menu when you click Done, Cancel, or press Escape. ([#4](https://github.com/MarrowMC/ukusarmorhud/pull/4))
+- **Mod Catalog Metadata and Icon**: uku's Armor HUD now shows an original clean-room 64x64 pixel-art icon, description, author and contributor credits, and project links inside Mod Menu. ([#4](https://github.com/MarrowMC/ukusarmorhud/pull/4))
+- **Command Tab-Completion**: `/ukusarmorhud` and its `/armorhud` alias now register their `config`, `toggle`, `reload`, and `reset` subcommands for client-side tab-completion in chat. ([#4](https://github.com/MarrowMC/ukusarmorhud/pull/4))
 
-Requires Marrow `v0.3.8+`.
+### Config & UI
+
+#### Improvements
+
+- Added `on_screen_lifecycle` (`.ScreenLifecycle`) handling `SCREEN_EVENT_OPEN_CONFIG` via `Ui.open_local_screen_ex` with `SCREEN_FLAG_ALLOW_OVER_MENU` and `SCREEN_FLAG_MENU_BG` (plus `SCREEN_FLAG_PAUSE` when `SCREEN_EV_IN_WORLD` is set), and `SCREEN_EVENT_CLOSE` cleanup. ([#4](https://github.com/MarrowMC/ukusarmorhud/pull/4))
+- Kept the config screen open across `on_client_tick` when launched from Mod Menu on the Title Screen (no world loaded), while still clearing session state on world disconnect and allowing deferred opens over another `MarrowScreen` during the open grace window. ([#4](https://github.com/MarrowMC/ukusarmorhud/pull/4))
+- Added `MCAT` manifest metadata (`has_config_screen: true`, `description`, `icon`, `repo`, `homepage`, `issues`, `authors`, `contributors`, `links`, `namespaces`), an original clean-room 64x64 RGBA `assets/ukus-armor-hud/icon.png`, and refreshed the LF SHA-256 of `sounds.json` in `THIRD_PARTY_NOTICES.md`. ([#4](https://github.com/MarrowMC/ukusarmorhud/pull/4))
+- Declared the client-side `ukusarmorhud` command tree (with alias `armorhud` and subcommands `config`, `toggle`, `reload`, `reset`) in `marrow.blood` (`commands:`). ([#4](https://github.com/MarrowMC/ukusarmorhud/pull/4))
+- Bumped `sdk` to `^0.3.8` for Marrow `v0.3.8+` / `v0.3.9` compatibility. ([#3](https://github.com/MarrowMC/ukusarmorhud/pull/3))
+
+#### Bug fixes
+
+- Guarded the config screen by `CONFIG_SCREEN_ID` so it no longer draws over, takes keys from, or closes another mod's screen or a vanilla screen that replaced it. ([#2](https://github.com/MarrowMC/ukusarmorhud/pull/2))
+- Cancelled handled `Escape` presses so the first press in a focused text input only blurs the field and the second press closes the screen. ([#2](https://github.com/MarrowMC/ukusarmorhud/pull/2))
 
 **Full Changelog**: https://github.com/MarrowMC/ukusarmorhud/compare/v0.0.1...v0.0.2
 

@@ -3,8 +3,8 @@
 - **Upstream:** `https://github.com/uku3lig/armor-hud` (branch `26.4`, tag `0.15.0+mc26.4`, commit `800ab09ac6e295492f9d59a4527f8bcddfe21f80`, `MIT`)
 - **Marrow mod ID / package:** `ukusarmorhud` (`side: .Client`)
 - **Minecraft resource namespace:** `ukus-armor-hud`
-- **Target Minecraft / SDK:** Minecraft `26.4.1`, verified on Marrow `0.3.6` post-release `0bf3194f` (`SDK_SCHEMA_HASH = 0x0FDF12AB58B9DC26`, `sdk: "^0.3.8"`, requires Marrow `v0.3.8+`)
-- **Overall status:** `SHIPPED` (`v0.0.1` pre-release: `51` done, `0` remaining, `0` blocked, `2` N/A)
+- **Target Minecraft / SDK:** Minecraft `26.4.1`, verified on Marrow `v0.3.9` (`40b25370`, `SDK_SCHEMA_HASH = 0x4300B5E946B6B30F`, `sdk: "^0.3.8"`, requires Marrow `v0.3.8+`)
+- **Overall status:** `SHIPPED` (`v0.0.2` pre-release: `52` done, `0` remaining, `0` blocked, `1` N/A)
 
 Note: Upstream's `config.md` is stale from the 2021 BerdinskiyBear release (referencing removed names such as `STYLE_1_E` and `warningIconBobbingIntervalMs`). This manifest tracks the actual `0.15.0+mc26.4` code in `common/` and `fabric/`.
 
@@ -26,7 +26,7 @@ Note: Upstream's `config.md` is stale from the 2021 BerdinskiyBear release (refe
 | 12 | Visuals and rendering | 5 | 5 | 0 | 0 | 0 |
 | 13 | Audio | 2 | 2 | 0 | 0 | 0 |
 | 14 | Localization | 1 file (50 keys + 1 alias) | 1 | 0 | 0 | 0 |
-| 15 | Cross-mod interop | 2 | 0 | 0 | 0 | 2 |
+| 15 | Cross-mod interop | 2 | 1 | 0 | 0 | 1 |
 | 16 | Security and invariants | 4 | 4 | 0 | 0 | 0 |
 
 ## 7. GUIs, HUDs, and Tooltips
@@ -117,7 +117,7 @@ All 22 options are persisted, sanitized, reloadable, unit-tested, and editable i
 
 | ID | Feature | Status | Notes |
 |---|---|---|---|
-| `INT-01` | `UkulibIntegration` / Mod Menu config-screen entry point | `n/a` | Fabric/NeoForge-only. Standalone Marrow exposes `/ukusarmorhud` and `/armorhud`; optional Marrow Mod Menu `OPEN_CONFIG` integration is deferred to `v0.0.2`. |
+| `INT-01` | `UkulibIntegration` / Mod Menu config-screen entry point | `done` | Wired via `has_config_screen: true` + `on_screen_lifecycle` (`SCREEN_EVENT_OPEN_CONFIG`, `Ui.open_local_screen_ex` with `SCREEN_FLAG_ALLOW_OVER_MENU | SCREEN_FLAG_MENU_BG`, plus `SCREEN_FLAG_PAUSE` in-world, and `SCREEN_EVENT_CLOSE` cleanup), plus `MCAT` metadata, clean-room `64x64` `assets/ukus-armor-hud/icon.png`, and declarative `commands:` for `/ukusarmorhud` and `/armorhud`. |
 | `INT-02` | `BedrockifyCompat` (`hudOpacity`, `screenSafeArea`) | `n/a` | Optional Fabric-only mod. `ModCompat` struct is preserved in `lib.blood` defaulting to `ModCompat.noop()`. HUD exclusion rects are published via `Ui.region("ukusarmorhud.widget", ..., true)` for JEI and other Marrow overlays. |
 
 ## 16. Security and Invariants
