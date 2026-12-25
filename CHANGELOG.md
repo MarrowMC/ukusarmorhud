@@ -2,6 +2,17 @@
 
 All notable changes to this unofficial Marrow port of uku's Armor HUD are documented in this file.
 
+## 2026-12-25 v0.0.2
+
+### Bug fixes
+
+- The config screen no longer draws over, takes keys from, or closes the screen of another mod or a Minecraft screen that replaced it. ([#2](https://github.com/MarrowMC/ukusarmorhud/pull/2))
+- `Escape` in a text field of the config screen only leaves the field. The screen closes with the second press. ([#2](https://github.com/MarrowMC/ukusarmorhud/pull/2))
+
+Requires Marrow `v0.3.8+`.
+
+**Full Changelog**: https://github.com/MarrowMC/ukusarmorhud/compare/v0.0.1...v0.0.2
+
 ## 2026-12-25 v0.0.1
 
 ### Highlights
