@@ -12,12 +12,12 @@ written in Blood for standalone vanilla Minecraft `26.4.1`.
 
 ## Status
 
-`v0.0.1` pre-release: **100% functional parity** (`51/51` items done, `2`
+`v0.0.2` pre-release: **100% functional parity** (`51/51` items done, `2`
 Fabric-only interop items N/A; see [`PARITY.md`](./PARITY.md)) with upstream
 `0.15.0+mc26.4` on standalone vanilla Minecraft `26.4.1`.
 
-Requires Marrow `v0.3.7+` (post-`v0.3.6` `main` `0bf3194f+`,
-`SDK_SCHEMA_HASH = 0x0FDF12AB58B9DC26`, manifest `sdk: "^0.3.6"`).
+Requires Marrow `v0.3.8+` (`SDK_SCHEMA_HASH = 0xEFD215AE648041DD`,
+manifest `sdk: "^0.3.8"`).
 
 ## Features
 
