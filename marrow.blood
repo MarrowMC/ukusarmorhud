@@ -8,8 +8,24 @@ Mod {
     sdk: "^0.3.8"
     mc: ["26.4.1"]
     license: "MIT"
-    authors: ["MarrowMC", "BerdinskiyBear (upstream)", "uku (upstream)"]
+    description: "Adds a minimalistic vanilla-like HUD widget showing your armor, elytra, and hand durability, with low-durability warnings and break sound alerts. Unofficial Marrow port of uku3lig/armor-hud (0.15.0+mc26.4)."
+    icon: "assets/ukus-armor-hud/icon.png"
     repo: "https://github.com/MarrowMC/ukusarmorhud"
+    homepage: "https://github.com/MarrowMC/ukusarmorhud"
+    issues: "https://github.com/MarrowMC/ukusarmorhud/issues"
+    authors: ["MarrowMC", "BerdinskiyBear (upstream)", "uku (upstream)"]
+    contributors: [
+        Credit { name: "MarrowMC (unofficial port)", role: "Author", homepage: "https://github.com/MarrowMC/ukusarmorhud" },
+        Credit { name: "BerdinskiyBear (upstream)", role: "Author", homepage: "https://github.com/BerdinskiyBear/armor-hud" },
+        Credit { name: "uku (upstream)", role: "Author", homepage: "https://github.com/uku3lig/armor-hud" },
+        Credit { name: "AnAwesomGuy (upstream)", role: "Contributor" }
+    ]
+    links: [
+        Link { key: "Upstream", url: "https://github.com/uku3lig/armor-hud" },
+        Link { key: "modmenu.modrinth", url: "https://modrinth.com/mod/ukus-armor-hud" }
+    ]
+    namespaces: ["ukus-armor-hud"]
+    has_config_screen: true
     caps: [.WorldRead, .Input, .Hud, .Assets, .Save]
     hooks: [
         .Init,
@@ -19,7 +35,22 @@ Mod {
         .Hud2d,
         .Input,
         .ConfigReload,
-        .ClientCommand
+        .ClientCommand,
+        .ScreenLifecycle
+    ]
+    commands: [
+        Command {
+            name: "ukusarmorhud"
+            aliases: ["armorhud"]
+            side: .Client
+            executable: true
+            children: [
+                "config",
+                "toggle",
+                "reload",
+                "reset"
+            ]
+        }
     ]
     deps: []
 }

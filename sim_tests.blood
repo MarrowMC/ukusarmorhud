@@ -605,3 +605,162 @@ test "sim_keybind_toggle_commands_messages_escape_and_disconnect" {
         }
     }
 }
+
+test "sim_open_config_screen_lifecycle_title_and_modmenu_stack" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+
+    let modmenu_sid: u16 = 0x4D4Du16
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.viewport_w = 640i32
+        s.viewport_h = 360i32
+        s.local_player_vitals = .None
+    })
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+
+        // 1. Ignore OPEN_CONFIG targeted at another mod.
+        marrow.sim_set_command_text(sim, "other_mod")
+        marrow.sim_set_screen_event(sim, .Some(marrow.ScreenLifecycleEvent {
+            kind: marrow.SCREEN_EVENT_OPEN_CONFIG
+            screen_kind: marrow.SCREEN_KIND_TITLE
+            flags: 0u32
+            width: 640u16
+            height: 360u16
+            class_hash: 0u64
+            parent_class_hash: 0u64
+            target_mod_hash: std.hash.xxh64("other_mod", 0u64)
+        }))
+        on_screen_lifecycle()
+        assert !marrow.Ui.gui_screen_open()
+
+        // 2. Open over TitleScreen (no world -> ALLOW_OVER_MENU | MENU_BG, no PAUSE) and survive on_client_tick.
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            s.screen_meta.vanilla_parent_screen = marrow.SCREEN_KIND_TITLE
+            s.gui_screen_open = true
+            s.gui_screen_id = 0u32
+        })
+        marrow.sim_set_command_text(sim, "ukusarmorhud")
+        marrow.sim_set_screen_event(sim, .Some(marrow.ScreenLifecycleEvent {
+            kind: marrow.SCREEN_EVENT_OPEN_CONFIG
+            screen_kind: marrow.SCREEN_KIND_TITLE
+            flags: 0u32
+            width: 640u16
+            height: 360u16
+            class_hash: 0u64
+            parent_class_hash: 0u64
+            target_mod_hash: std.hash.xxh64("ukusarmorhud", 0u64)
+        }))
+        on_screen_lifecycle()
+        marrow.sim_set_screen_event(sim, .None)
+        assert marrow.Ui.gui_screen_open()
+        assert marrow.Ui.gui_screen_id() == CONFIG_SCREEN_ID.to_u32()
+        let title_flags: u32 = std.sync.Shared.with_mutex<marrow.SimState, u32>(sim, |mut s: marrow.SimState| -> u32 {
+            s.screen_meta.screen_flags
+        })
+        assert title_flags == (marrow.SCREEN_FLAG_ALLOW_OVER_MENU | marrow.SCREEN_FLAG_MENU_BG)
+
+        on_client_tick()
+        if try_claim_state() is .Some(lease) {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+            assert sl[0u64].config_screen.open
+            release_state(move lease)
+        }
+        marrow.sim_click(sim, "ukusarmorhud.cfg.done")
+        on_hud_2d()
+        assert marrow.Ui.gui_screen_id() != CONFIG_SCREEN_ID.to_u32()
+
+        // 3. Open nested over Mod Menu in-world (ALLOW_OVER_MENU | PAUSE | MENU_BG); Escape discards draft and returns.
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            s.screen_meta.vanilla_parent_screen = marrow.SCREEN_KIND_PAUSE
+            s.gui_screen_open = true
+            s.gui_screen_id = modmenu_sid.to_u32()
+        })
+        marrow.sim_set_command_text(sim, "ukusarmorhud")
+        marrow.sim_set_screen_event(sim, .Some(marrow.ScreenLifecycleEvent {
+            kind: marrow.SCREEN_EVENT_OPEN_CONFIG
+            screen_kind: marrow.SCREEN_KIND_MARROW
+            flags: marrow.SCREEN_EV_IN_WORLD
+            width: 0u16
+            height: 0u16
+            class_hash: 0u64
+            parent_class_hash: 0u64
+            target_mod_hash: std.hash.xxh64("ukusarmorhud", 0u64)
+        }))
+        on_screen_lifecycle()
+        marrow.sim_set_screen_event(sim, .None)
+        assert marrow.Ui.gui_screen_id() == CONFIG_SCREEN_ID.to_u32()
+        let pause_flags: u32 = std.sync.Shared.with_mutex<marrow.SimState, u32>(sim, |mut s: marrow.SimState| -> u32 {
+            s.screen_meta.screen_flags
+        })
+        assert pause_flags == (marrow.SCREEN_FLAG_ALLOW_OVER_MENU | marrow.SCREEN_FLAG_PAUSE | marrow.SCREEN_FLAG_MENU_BG)
+
+        marrow.sim_advance_frame(sim)
+        marrow.sim_click(sim, "ukusarmorhud.cfg.durabilityDisplay")
+        on_hud_2d()
+        marrow.sim_set_event_cancelled(sim, false)
+        marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+        on_input()
+        assert marrow.sim_event_cancelled(sim)
+        assert marrow.Ui.gui_screen_id() == modmenu_sid.to_u32()
+        assert load_config().durability_display == DurabilityDisplay.Bar
+
+        // 4. Re-open over Mod Menu, change durabilityDisplay to Numeric, click Done -> persists and returns to Mod Menu.
+        marrow.sim_advance_frame(sim)
+        marrow.sim_set_command_text(sim, "")
+        marrow.sim_set_screen_event(sim, .Some(marrow.ScreenLifecycleEvent {
+            kind: marrow.SCREEN_EVENT_OPEN_CONFIG
+            screen_kind: marrow.SCREEN_KIND_MARROW
+            flags: marrow.SCREEN_EV_IN_WORLD
+            width: 0u16
+            height: 0u16
+            class_hash: 0u64
+            parent_class_hash: 0u64
+            target_mod_hash: std.hash.xxh64("ukusarmorhud", 0u64)
+        }))
+        on_screen_lifecycle()
+        marrow.sim_set_screen_event(sim, .None)
+        assert marrow.Ui.gui_screen_id() == CONFIG_SCREEN_ID.to_u32()
+        marrow.sim_click(sim, "ukusarmorhud.cfg.durabilityDisplay")
+        on_hud_2d()
+        marrow.sim_advance_frame(sim)
+        marrow.sim_click(sim, "ukusarmorhud.cfg.done")
+        on_hud_2d()
+        assert marrow.Ui.gui_screen_id() == modmenu_sid.to_u32()
+        assert load_config().durability_display == DurabilityDisplay.Numeric
+
+        // 5. External SCREEN_EVENT_CLOSE clears open state cleanly without touching Mod Menu.
+        marrow.sim_set_screen_event(sim, .Some(marrow.ScreenLifecycleEvent {
+            kind: marrow.SCREEN_EVENT_OPEN_CONFIG
+            screen_kind: marrow.SCREEN_KIND_MARROW
+            flags: 0u32
+            width: 0u16
+            height: 0u16
+            class_hash: 0u64
+            parent_class_hash: 0u64
+            target_mod_hash: 0u64
+        }))
+        on_screen_lifecycle()
+        marrow.sim_set_gui_screen(sim, true, modmenu_sid.to_u32())
+        marrow.sim_set_screen_event(sim, .Some(marrow.ScreenLifecycleEvent {
+            kind: marrow.SCREEN_EVENT_CLOSE
+            screen_kind: marrow.SCREEN_KIND_MARROW
+            flags: 0u32
+            width: 0u16
+            height: 0u16
+            class_hash: 0u64
+            parent_class_hash: 0u64
+            target_mod_hash: 0u64
+        }))
+        on_screen_lifecycle()
+        marrow.sim_set_screen_event(sim, .None)
+        if try_claim_state() is .Some(lease) {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+            assert !sl[0u64].config_screen.open
+            release_state(move lease)
+        }
+
+        on_shutdown()
+    }
+}
