@@ -339,7 +339,7 @@ test "sim_vertical_rot90_empty_slots_left_arm_and_hud_insets" {
         on_config_reload()
     }
     sim_run_hud_frame(sim, 640i32, 360i32, 11i32)
-    let ins_boss: [i32; 3] = std.sync.Shared.with_mutex<marrow.SimState, [i32; 3]>(sim, |mut s: marrow.SimState| -> [i32; 3] { s.hud_insets })
+    let ins_boss: [i32; 4] = std.sync.Shared.with_mutex<marrow.SimState, [i32; 4]>(sim, |mut s: marrow.SimState| -> [i32; 4] { s.hud_insets })
     assert ins_boss[0u64] == 37i32 && ins_boss[1u64] == 0i32 && ins_boss[2u64] == 0i32
 
     provide { marrow.SimHost(sim) } {
@@ -352,7 +352,7 @@ test "sim_vertical_rot90_empty_slots_left_arm_and_hud_insets" {
         on_config_reload()
     }
     sim_run_hud_frame(sim, 640i32, 360i32, 12i32)
-    let ins_eff: [i32; 3] = std.sync.Shared.with_mutex<marrow.SimState, [i32; 3]>(sim, |mut s: marrow.SimState| -> [i32; 3] { s.hud_insets })
+    let ins_eff: [i32; 4] = std.sync.Shared.with_mutex<marrow.SimState, [i32; 4]>(sim, |mut s: marrow.SimState| -> [i32; 4] { s.hud_insets })
     assert ins_eff[0u64] == 0i32 && ins_eff[1u64] == 42i32 && ins_eff[2u64] == 0i32
 
     provide { marrow.SimHost(sim) } {
@@ -365,7 +365,7 @@ test "sim_vertical_rot90_empty_slots_left_arm_and_hud_insets" {
         on_config_reload()
     }
     sim_run_hud_frame(sim, 640i32, 360i32, 13i32)
-    let ins_sub: [i32; 3] = std.sync.Shared.with_mutex<marrow.SimState, [i32; 3]>(sim, |mut s: marrow.SimState| -> [i32; 3] { s.hud_insets })
+    let ins_sub: [i32; 4] = std.sync.Shared.with_mutex<marrow.SimState, [i32; 4]>(sim, |mut s: marrow.SimState| -> [i32; 4] { s.hud_insets })
     assert ins_sub[0u64] == 0i32 && ins_sub[1u64] == 0i32 && ins_sub[2u64] == 57i32
 
     // F1 clears insets on on_client_tick and hides HUD draws.
@@ -377,7 +377,7 @@ test "sim_vertical_rot90_empty_slots_left_arm_and_hud_insets" {
     })
     provide { marrow.SimHost(sim) } { on_client_tick() }
     sim_run_hud_frame(sim, 640i32, 360i32, 14i32)
-    let (ins_f1, f1_n): ([i32; 3], u64) = std.sync.Shared.with_mutex<marrow.SimState, ([i32; 3], u64)>(sim, |mut s: marrow.SimState| -> ([i32; 3], u64) {
+    let (ins_f1, f1_n): ([i32; 4], u64) = std.sync.Shared.with_mutex<marrow.SimState, ([i32; 4], u64)>(sim, |mut s: marrow.SimState| -> ([i32; 4], u64) {
         (s.hud_insets, s.hud_phase_draws.len())
     })
     assert ins_f1[0u64] == 0i32 && ins_f1[1u64] == 0i32 && ins_f1[2u64] == 0i32
