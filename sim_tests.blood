@@ -339,8 +339,9 @@ test "sim_vertical_rot90_empty_slots_left_arm_and_hud_insets" {
         on_config_reload()
     }
     sim_run_hud_frame(sim, 640i32, 360i32, 11i32)
-    let ins_boss: [i32; 4] = std.sync.Shared.with_mutex<marrow.SimState, [i32; 4]>(sim, |mut s: marrow.SimState| -> [i32; 4] { s.hud_insets })
-    assert ins_boss[0u64] == 37i32 && ins_boss[1u64] == 0i32 && ins_boss[2u64] == 0i32
+    assert marrow.sim_hud_inset(sim, marrow.HUD_INSET_BOSSBAR_TOP) == 37i32
+    assert marrow.sim_hud_inset(sim, marrow.HUD_INSET_EFFECTS_TOP) == 0i32
+    assert marrow.sim_hud_inset(sim, marrow.HUD_INSET_SUBTITLES_BOTTOM) == 0i32
 
     provide { marrow.SimHost(sim) } {
         let ic: Config = Config.defaults()
@@ -352,8 +353,9 @@ test "sim_vertical_rot90_empty_slots_left_arm_and_hud_insets" {
         on_config_reload()
     }
     sim_run_hud_frame(sim, 640i32, 360i32, 12i32)
-    let ins_eff: [i32; 4] = std.sync.Shared.with_mutex<marrow.SimState, [i32; 4]>(sim, |mut s: marrow.SimState| -> [i32; 4] { s.hud_insets })
-    assert ins_eff[0u64] == 0i32 && ins_eff[1u64] == 42i32 && ins_eff[2u64] == 0i32
+    assert marrow.sim_hud_inset(sim, marrow.HUD_INSET_BOSSBAR_TOP) == 0i32
+    assert marrow.sim_hud_inset(sim, marrow.HUD_INSET_EFFECTS_TOP) == 42i32
+    assert marrow.sim_hud_inset(sim, marrow.HUD_INSET_SUBTITLES_BOTTOM) == 0i32
 
     provide { marrow.SimHost(sim) } {
         let ic: Config = Config.defaults()
@@ -365,8 +367,9 @@ test "sim_vertical_rot90_empty_slots_left_arm_and_hud_insets" {
         on_config_reload()
     }
     sim_run_hud_frame(sim, 640i32, 360i32, 13i32)
-    let ins_sub: [i32; 4] = std.sync.Shared.with_mutex<marrow.SimState, [i32; 4]>(sim, |mut s: marrow.SimState| -> [i32; 4] { s.hud_insets })
-    assert ins_sub[0u64] == 0i32 && ins_sub[1u64] == 0i32 && ins_sub[2u64] == 57i32
+    assert marrow.sim_hud_inset(sim, marrow.HUD_INSET_BOSSBAR_TOP) == 0i32
+    assert marrow.sim_hud_inset(sim, marrow.HUD_INSET_EFFECTS_TOP) == 0i32
+    assert marrow.sim_hud_inset(sim, marrow.HUD_INSET_SUBTITLES_BOTTOM) == 57i32
 
     // F1 clears insets on on_client_tick and hides HUD draws.
     let bars_f1: marrow.HudBarsInfo = bars
@@ -377,10 +380,12 @@ test "sim_vertical_rot90_empty_slots_left_arm_and_hud_insets" {
     })
     provide { marrow.SimHost(sim) } { on_client_tick() }
     sim_run_hud_frame(sim, 640i32, 360i32, 14i32)
-    let (ins_f1, f1_n): ([i32; 4], u64) = std.sync.Shared.with_mutex<marrow.SimState, ([i32; 4], u64)>(sim, |mut s: marrow.SimState| -> ([i32; 4], u64) {
-        (s.hud_insets, s.hud_phase_draws.len())
+    let f1_n: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut s: marrow.SimState| -> u64 {
+        s.hud_phase_draws.len()
     })
-    assert ins_f1[0u64] == 0i32 && ins_f1[1u64] == 0i32 && ins_f1[2u64] == 0i32
+    assert marrow.sim_hud_inset(sim, marrow.HUD_INSET_BOSSBAR_TOP) == 0i32
+    assert marrow.sim_hud_inset(sim, marrow.HUD_INSET_EFFECTS_TOP) == 0i32
+    assert marrow.sim_hud_inset(sim, marrow.HUD_INSET_SUBTITLES_BOTTOM) == 0i32
     assert f1_n == 0u64
 
     // 3. Left main arm shifts offhand overlay to the right side of the hotbar (x = 418 + 7 = 425).
