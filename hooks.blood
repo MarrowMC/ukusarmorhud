@@ -79,15 +79,6 @@ priv fn apply_hud_insets(mut st: LiveState, want: OverlayPushOffsets) needs { ma
     st.insets_dirty = false
 }
 
-priv fn current_line_height() -> i32 needs { marrow.Ui } {
-    let raw_lh: f32 = marrow.Ui.line_height(0u8, 1.0f32)
-    if std.f32.is_finite(raw_lh) && raw_lh >= 6.0f32 && raw_lh <= 32.0f32 {
-        std.f32.floor(raw_lh + 0.5f32).to_i32()
-    } else {
-        VANILLA_LINE_HEIGHT
-    }
-}
-
 priv fn resolve_hud_env(
     st: LiveState,
     bars_opt: Option<marrow.HudBarsInfo>,
@@ -96,7 +87,8 @@ priv fn resolve_hud_env(
     ctx_ticks: i32,
     has_ctx: bool,
 ) -> (HudEnv, bool, bool, bool) needs { marrow.Ui } {
-    let lh: i32 = current_line_height()
+    // Vanilla `Font.lineHeight`, as upstream uses it: `Ui.line_height` is 8 since Marrow 0.3.24.
+    let lh: i32 = VANILLA_LINE_HEIGHT
     match bars_opt {
         .Some(bars) => {
             let gw: i32 = if has_ctx && ctx_w > 0i32 { ctx_w } else { bars.gui_width }
