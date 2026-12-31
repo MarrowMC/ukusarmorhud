@@ -12,7 +12,7 @@ written in Blood for standalone vanilla Minecraft `26.4.1`.
 
 ## Status
 
-`v0.0.2` pre-release: **100% functional parity** (`52/52` items done, `1`
+`v0.0.3` pre-release: **100% functional parity** (`52/52` items done, `1`
 Fabric-only interop item N/A; see [`PARITY.md`](./PARITY.md)) with upstream
 `0.15.0+mc26.4` on standalone vanilla Minecraft `26.4.1`.
 

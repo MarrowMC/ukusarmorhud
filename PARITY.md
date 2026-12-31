@@ -4,7 +4,7 @@
 - **Marrow mod ID / package:** `ukusarmorhud` (`side: .Client`)
 - **Minecraft resource namespace:** `ukus-armor-hud`
 - **Target Minecraft / SDK:** Minecraft `26.4.1`, verified on Marrow `v0.3.9` (`40b25370`, `SDK_SCHEMA_HASH = 0x4300B5E946B6B30F`, `sdk: "^0.3.8"`, requires Marrow `v0.3.8+`)
-- **Overall status:** `SHIPPED` (`v0.0.2` pre-release: `52` done, `0` remaining, `0` blocked, `1` N/A)
+- **Overall status:** `SHIPPED` (`v0.0.3` pre-release: `52` done, `0` remaining, `0` blocked, `1` N/A)
 
 Note: Upstream's `config.md` is stale from the 2021 BerdinskiyBear release (referencing removed names such as `STYLE_1_E` and `warningIconBobbingIntervalMs`). This manifest tracks the actual `0.15.0+mc26.4` code in `common/` and `fabric/`.
 
