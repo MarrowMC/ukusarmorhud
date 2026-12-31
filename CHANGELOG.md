@@ -2,6 +2,16 @@
 
 All notable changes to this unofficial Marrow port of uku's Armor HUD are documented in this file.
 
+## 2026-12-31 v0.0.3
+
+### HUD
+
+#### Bug fixes
+
+- Numeric durability sits at the same height as upstream again on Marrow `v0.3.24` and later. It was 1 px off there. ([#8](https://github.com/MarrowMC/ukusarmorhud/pull/8))
+
+**Full Changelog**: https://github.com/MarrowMC/ukusarmorhud/compare/v0.0.2...v0.0.3
+
 ## 2026-12-26 v0.0.2
 
 ### Highlights
